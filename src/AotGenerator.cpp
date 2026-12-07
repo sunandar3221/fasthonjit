@@ -106,19 +106,32 @@ std::string AotGenerator::generateExpr(Expr* expr) {
             return "int64_t(" + std::to_string(lit->value.intVal) + "LL)";
         }
         if (lit->value.isFloat()) {
-            return std::to_string(lit->value.floatVal);
+            std::ostringstream fss;
+            fss << std::setprecision(17) << lit->value.floatVal;
+            std::string fs = fss.str();
+            if (fs.find('.') == std::string::npos && fs.find('e') == std::string::npos && fs.find('E') == std::string::npos) {
+                fs += ".0";
+            }
+            return fs;
         }
         if (lit->value.isBool()) {
             return lit->value.boolVal ? "true" : "false";
         }
         if (lit->value.isString()) {
             std::string s;
-            for (char c : lit->value.strVal) {
+            for (unsigned char c : lit->value.strVal) {
                 if (c == '"') s += "\\\"";
                 else if (c == '\\') s += "\\\\";
                 else if (c == '\n') s += "\\n";
+                else if (c == '\r') s += "\\r";
                 else if (c == '\t') s += "\\t";
-                else s += c;
+                else if (c == '\b') s += "\\b";
+                else if (c == '\f') s += "\\f";
+                else if (c < 32) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\x%02x", c);
+                    s += buf;
+                } else s += static_cast<char>(c);
             }
             return "Value(std::string(\"" + s + "\"))";
         }
@@ -998,14 +1011,95 @@ void AotGenerator::generateStmt(Stmt* stmt, std::ostringstream& ss) {
     }
 
     if (auto* loopStmt = dynamic_cast<LoopStmt*>(stmt)) {
+        std::string cntVar = "_loopCnt_" + std::to_string(loopCounter_);
         std::string idxVar = "_loopIdx_" + std::to_string(loopCounter_++);
         emitIndent(ss);
-        ss << "for (int64_t " << idxVar << " = 0; " << idxVar << " < static_cast<int64_t>(Value(" << generateExpr(loopStmt->count.get()) << ").asInt()); ++" << idxVar << ") {\n";
+        ss << "int64_t " << cntVar << " = static_cast<int64_t>(Value(" << generateExpr(loopStmt->count.get()) << ").asInt());\n";
+        emitIndent(ss);
+        ss << "for (int64_t " << idxVar << " = 0; " << idxVar << " < " << cntVar << "; ++" << idxVar << ") {\n";
         indentLevel_++;
         generateBlock(loopStmt->body.get(), ss);
         indentLevel_--;
         emitIndent(ss);
         ss << "}\n";
+        return;
+    }
+
+    if (auto* forStmt = dynamic_cast<ForStmt*>(stmt)) {
+        int id = loopCounter_++;
+        std::string endVar = "_forEnd_" + std::to_string(id);
+        std::string stepVar = "_forStep_" + std::to_string(id);
+        std::string vName = "var_" + forStmt->varName;
+        emitIndent(ss);
+        ss << vName << " = Value(" << generateExpr(forStmt->start.get()) << ");\n";
+        emitIndent(ss);
+        ss << "Value " << endVar << " = Value(" << generateExpr(forStmt->end.get()) << ");\n";
+        emitIndent(ss);
+        ss << "Value " << stepVar << " = Value(" << generateExpr(forStmt->step.get()) << ");\n";
+        emitIndent(ss);
+        std::string cmpPos = forStmt->inclusive ? "<=" : "<";
+        std::string cmpNeg = forStmt->inclusive ? ">=" : ">";
+        ss << "for (; (" << stepVar << ".asFloat() >= 0 ? (" << vName << " " << cmpPos << " " << endVar << ") : (" << vName << " " << cmpNeg << " " << endVar << ")); " << vName << " = " << vName << " + " << stepVar << ") {\n";
+        indentLevel_++;
+        generateBlock(forStmt->body.get(), ss);
+        indentLevel_--;
+        emitIndent(ss);
+        ss << "}\n";
+        return;
+    }
+
+    if (auto* forIn = dynamic_cast<ForInStmt*>(stmt)) {
+        int id = loopCounter_++;
+        std::string iterVar = "_forIter_" + std::to_string(id);
+        std::string idxVar = "_forIdx_" + std::to_string(id);
+        std::string lenVar = "_forLen_" + std::to_string(id);
+        emitIndent(ss);
+        ss << "Value " << iterVar << " = Value(" << generateExpr(forIn->iterable.get()) << ");\n";
+        emitIndent(ss);
+        ss << "int64_t " << lenVar << " = StandardLibrary::len(" << iterVar << ").asInt();\n";
+        emitIndent(ss);
+        ss << "for (int64_t " << idxVar << " = 0; " << idxVar << " < " << lenVar << "; ++" << idxVar << ") {\n";
+        indentLevel_++;
+        emitIndent(ss);
+        ss << "var_" << forIn->varName << " = " << iterVar << ".getIndex(Value(" << idxVar << "));\n";
+        generateBlock(forIn->body.get(), ss);
+        indentLevel_--;
+        emitIndent(ss);
+        ss << "}\n";
+        return;
+    }
+
+    if (auto* matchStmt = dynamic_cast<MatchStmt*>(stmt)) {
+        int id = loopCounter_++;
+        std::string subjVar = "_matchSubj_" + std::to_string(id);
+        emitIndent(ss);
+        ss << "Value " << subjVar << " = Value(" << generateExpr(matchStmt->subject.get()) << ");\n";
+        bool firstCase = true;
+        for (const auto& c : matchStmt->cases) {
+            emitIndent(ss);
+            ss << (firstCase ? "if (" : "} else if (");
+            firstCase = false;
+            for (size_t i = 0; i < c.first.size(); ++i) {
+                if (i > 0) ss << " || ";
+                ss << "(" << subjVar << " == Value(" << generateExpr(c.first[i].get()) << "))";
+            }
+            ss << ") {\n";
+            indentLevel_++;
+            generateBlock(c.second.get(), ss);
+            indentLevel_--;
+        }
+        if (matchStmt->elseBranch) {
+            emitIndent(ss);
+            ss << (firstCase ? "{\n" : "} else {\n");
+            indentLevel_++;
+            generateBlock(matchStmt->elseBranch.get(), ss);
+            indentLevel_--;
+            emitIndent(ss);
+            ss << "}\n";
+        } else if (!firstCase) {
+            emitIndent(ss);
+            ss << "}\n";
+        }
         return;
     }
 
@@ -1187,6 +1281,8 @@ std::string AotGenerator::getRuntimeSource() {
 #include <thread>
 #include <cctype>
 #include <filesystem>
+#include <cstdio>
+#include <iomanip>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1195,7 +1291,6 @@ std::string AotGenerator::getRuntimeSource() {
 #include <windows.h>
 #include <wininet.h>
 #else
-#include <cstdio>
 #include <unistd.h>
 #endif
 
@@ -1537,24 +1632,46 @@ inline Value operator+(const Value& a, const char* b) { return a + Value(b); }
 inline Value operator+(const char* a, const Value& b) { return Value(a) + b; }
 inline Value operator-(const Value& a, int64_t b) { return a - Value(b); }
 inline Value operator-(int64_t a, const Value& b) { return Value(a) - b; }
+inline Value operator-(const Value& a, double b) { return a - Value(b); }
+inline Value operator-(double a, const Value& b) { return Value(a) - b; }
 inline Value operator*(const Value& a, int64_t b) { return a * Value(b); }
 inline Value operator*(int64_t a, const Value& b) { return Value(a) * b; }
+inline Value operator*(const Value& a, double b) { return a * Value(b); }
+inline Value operator*(double a, const Value& b) { return Value(a) * b; }
 inline Value operator/(const Value& a, int64_t b) { return a / Value(b); }
 inline Value operator/(int64_t a, const Value& b) { return Value(a) / b; }
+inline Value operator/(const Value& a, double b) { return a / Value(b); }
+inline Value operator/(double a, const Value& b) { return Value(a) / b; }
 inline Value operator%(const Value& a, int64_t b) { return a % Value(b); }
 inline Value operator%(int64_t a, const Value& b) { return Value(a) % b; }
 inline bool operator==(const Value& a, int64_t b) { return a == Value(b); }
 inline bool operator==(int64_t a, const Value& b) { return Value(a) == b; }
+inline bool operator==(const Value& a, double b) { return a == Value(b); }
+inline bool operator==(double a, const Value& b) { return Value(a) == b; }
+inline bool operator==(const Value& a, bool b) { return a == Value(b); }
+inline bool operator==(bool a, const Value& b) { return Value(a) == b; }
 inline bool operator!=(const Value& a, int64_t b) { return a != Value(b); }
 inline bool operator!=(int64_t a, const Value& b) { return Value(a) != b; }
+inline bool operator!=(const Value& a, double b) { return a != Value(b); }
+inline bool operator!=(double a, const Value& b) { return Value(a) != b; }
+inline bool operator!=(const Value& a, bool b) { return a != Value(b); }
+inline bool operator!=(bool a, const Value& b) { return Value(a) != b; }
 inline bool operator<(const Value& a, int64_t b) { return a < Value(b); }
 inline bool operator<(int64_t a, const Value& b) { return Value(a) < b; }
+inline bool operator<(const Value& a, double b) { return a < Value(b); }
+inline bool operator<(double a, const Value& b) { return Value(a) < b; }
 inline bool operator<=(const Value& a, int64_t b) { return a <= Value(b); }
 inline bool operator<=(int64_t a, const Value& b) { return Value(a) <= b; }
+inline bool operator<=(const Value& a, double b) { return a <= Value(b); }
+inline bool operator<=(double a, const Value& b) { return Value(a) <= b; }
 inline bool operator>(const Value& a, int64_t b) { return a > Value(b); }
 inline bool operator>(int64_t a, const Value& b) { return Value(a) > b; }
+inline bool operator>(const Value& a, double b) { return a > Value(b); }
+inline bool operator>(double a, const Value& b) { return Value(a) > b; }
 inline bool operator>=(const Value& a, int64_t b) { return a >= Value(b); }
 inline bool operator>=(int64_t a, const Value& b) { return Value(a) >= b; }
+inline bool operator>=(const Value& a, double b) { return a >= Value(b); }
+inline bool operator>=(double a, const Value& b) { return Value(a) >= b; }
 
 class StandardLibrary {
 public:

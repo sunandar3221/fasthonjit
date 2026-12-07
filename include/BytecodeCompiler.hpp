@@ -37,7 +37,7 @@ private:
 
     void collectFnFreeVars(BlockStmt* block);
     void compileStmt(Stmt* stmt);
-    void compileBlock(BlockStmt* block);
+    void compileBlock(BlockStmt* block, bool isFunctionBody = false);
     void compileExpr(Expr* expr);
     void compileBlockAsExpr(BlockStmt* block, int line = 1);
 

@@ -28,7 +28,7 @@ private:
     const Token& peek() const;
     const Token& peekNext() const;
     const Token& previous() const;
-    Token advance();
+    const Token& advance();
     bool check(TokenType type) const;
     bool match(TokenType type);
     void skipNewlines();
@@ -47,6 +47,7 @@ private:
     std::unique_ptr<Stmt> parseWhile();
     std::unique_ptr<Stmt> parseFor();
     std::unique_ptr<Stmt> parseRepeat();
+    std::unique_ptr<Stmt> parseMatch();
     std::unique_ptr<Stmt> parseFnDecl();
     std::unique_ptr<Stmt> parseReturn();
     std::unique_ptr<Stmt> parseBreak();
@@ -59,9 +60,11 @@ private:
     std::unique_ptr<Expr> parseLogicalAnd();
     std::unique_ptr<Expr> parseEquality();
     std::unique_ptr<Expr> parseRelational();
+    std::unique_ptr<Expr> parseRange();
     std::unique_ptr<Expr> parseAdditive();
     std::unique_ptr<Expr> parseMultiplicative();
     std::unique_ptr<Expr> parseUnary();
+    std::unique_ptr<Expr> parsePower();
     std::unique_ptr<Expr> parsePrimary();
     std::unique_ptr<Expr> parseCallOrPrimary();
     std::unique_ptr<Expr> parsePostfix(std::unique_ptr<Expr> expr);

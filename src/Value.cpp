@@ -3,84 +3,20 @@
 #include <cmath>
 #include <stdexcept>
 
-Value::Value()
-    : type(ValueType::NIL), boolVal(false), intVal(0), floatVal(0.0) {}
-
-Value::Value(bool b)
-    : type(ValueType::BOOL), boolVal(b), intVal(b ? 1 : 0), floatVal(b ? 1.0 : 0.0) {}
-
-Value::Value(int64_t i)
-    : type(ValueType::INT), boolVal(i != 0), intVal(i), floatVal(static_cast<double>(i)) {}
-
-Value::Value(int i)
-    : type(ValueType::INT), boolVal(i != 0), intVal(i), floatVal(static_cast<double>(i)) {}
-
-Value::Value(double f)
-    : type(ValueType::FLOAT), boolVal(f != 0.0), intVal(static_cast<int64_t>(f)), floatVal(f) {}
-
 Value::Value(std::string s)
-    : type(ValueType::STRING), boolVal(!s.empty()), intVal(0), floatVal(0.0), strVal(std::move(s)) {}
+    : type(ValueType::STRING), intVal(0), strVal(std::move(s)) {}
 
 Value::Value(const char* s)
-    : type(ValueType::STRING), boolVal(s && s[0] != '\0'), intVal(0), floatVal(0.0), strVal(s ? s : "") {}
+    : type(ValueType::STRING), intVal(0), strVal(s ? s : "") {}
 
 Value::Value(ValueType t, std::string s)
-    : type(t), boolVal(true), intVal(0), floatVal(0.0), strVal(std::move(s)) {}
+    : type(t), intVal(0), strVal(std::move(s)) {}
 
 Value::Value(std::vector<Value> list)
-    : type(ValueType::LIST), boolVal(true), intVal(0), floatVal(0.0), listVal(std::make_shared<std::vector<Value>>(std::move(list))) {}
+    : type(ValueType::LIST), intVal(0), listVal(std::make_shared<std::vector<Value>>(std::move(list))) {}
 
 Value::Value(std::unordered_map<std::string, Value> obj)
-    : type(ValueType::OBJECT), boolVal(true), intVal(0), floatVal(0.0), objVal(std::make_shared<std::unordered_map<std::string, Value>>(std::move(obj))) {}
-
-Value::Value(const Value& other)
-    : type(other.type), boolVal(other.boolVal), intVal(other.intVal), floatVal(other.floatVal) {
-    if (type == ValueType::STRING || type == ValueType::FUNCTION) strVal = other.strVal;
-    else if (type == ValueType::LIST) listVal = other.listVal;
-    else if (type == ValueType::OBJECT) objVal = other.objVal;
-}
-
-Value::Value(Value&& other) noexcept
-    : type(other.type), boolVal(other.boolVal), intVal(other.intVal), floatVal(other.floatVal),
-      strVal(std::move(other.strVal)), listVal(std::move(other.listVal)), objVal(std::move(other.objVal)) {}
-
-Value& Value::operator=(const Value& other) {
-    if (this == &other) return *this;
-    type = other.type;
-    boolVal = other.boolVal;
-    intVal = other.intVal;
-    floatVal = other.floatVal;
-    if (type == ValueType::STRING || type == ValueType::FUNCTION) {
-        strVal = other.strVal;
-        listVal.reset();
-        objVal.reset();
-    } else if (type == ValueType::LIST) {
-        listVal = other.listVal;
-        strVal.clear();
-        objVal.reset();
-    } else if (type == ValueType::OBJECT) {
-        objVal = other.objVal;
-        strVal.clear();
-        listVal.reset();
-    } else {
-        strVal.clear();
-        listVal.reset();
-        objVal.reset();
-    }
-    return *this;
-}
-
-Value& Value::operator=(Value&& other) noexcept {
-    if (this == &other) return *this;
-    type = other.type;
-    boolVal = other.boolVal;
-    intVal = other.intVal;
-    floatVal = other.floatVal;
-    strVal = std::move(other.strVal);
-    listVal = std::move(other.listVal);
-    objVal = std::move(other.objVal);
-    return *this;
-}
+    : type(ValueType::OBJECT), intVal(0), objVal(std::make_shared<std::unordered_map<std::string, Value>>(std::move(obj))) {}
 
 Value Value::makeList() {
     return Value(std::vector<Value>{});
@@ -134,7 +70,8 @@ int64_t Value::asInt() const {
     return 0;
 }
 
-std::string Value::toString() const {
+std::string Value::toString(int depth) const {
+    if (depth > 64) return "...";
     switch (type) {
         case ValueType::NIL: return "nil";
         case ValueType::BOOL: return boolVal ? "true" : "false";
@@ -152,9 +89,9 @@ std::string Value::toString() const {
             for (size_t i = 0; i < listVal->size(); ++i) {
                 if (i > 0) s += ", ";
                 if ((*listVal)[i].isString()) {
-                    s += "\"" + (*listVal)[i].toString() + "\"";
+                    s += "\"" + (*listVal)[i].toString(depth + 1) + "\"";
                 } else {
-                    s += (*listVal)[i].toString();
+                    s += (*listVal)[i].toString(depth + 1);
                 }
             }
             s += "]";
@@ -167,7 +104,7 @@ std::string Value::toString() const {
             for (const auto& kv : *objVal) {
                 if (!first) s += ", ";
                 first = false;
-                s += kv.first + ": " + kv.second.toString();
+                s += kv.first + ": " + kv.second.toString(depth + 1);
             }
             s += "}";
             return s;
@@ -190,9 +127,20 @@ std::string Value::getTypeName() const {
     }
 }
 
-bool Value::operator==(const Value& other) const {
+bool Value::equals(const Value& other, int depth) const {
+    if (depth > 64) return false;
     if (type != other.type) {
         if (isNumber() && other.isNumber()) {
+            if (type == ValueType::INT && other.type == ValueType::FLOAT) {
+                double d = other.floatVal;
+                if (std::isnan(d) || std::isinf(d)) return false;
+                if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) return false;
+                double trunc = std::trunc(d);
+                return trunc == d && static_cast<int64_t>(trunc) == intVal;
+            }
+            if (type == ValueType::FLOAT && other.type == ValueType::INT) {
+                return other.equals(*this, depth);
+            }
             return asFloat() == other.asFloat();
         }
         return false;
@@ -213,7 +161,7 @@ bool Value::operator==(const Value& other) const {
             }
             if (listVal->size() != other.listVal->size()) return false;
             for (size_t i = 0; i < listVal->size(); ++i) {
-                if ((*listVal)[i] != (*other.listVal)[i]) return false;
+                if (!(*listVal)[i].equals((*other.listVal)[i], depth + 1)) return false;
             }
             return true;
         }
@@ -227,12 +175,23 @@ bool Value::operator==(const Value& other) const {
             if (objVal->size() != other.objVal->size()) return false;
             for (const auto& kv : *objVal) {
                 auto it = other.objVal->find(kv.first);
-                if (it == other.objVal->end() || it->second != kv.second) return false;
+                if (it == other.objVal->end() || !it->second.equals(kv.second, depth + 1)) return false;
             }
             return true;
         }
         default: return false;
     }
+}
+
+bool Value::operator==(const Value& other) const {
+    return equals(other, 0);
+}
+
+Value Value::operator-() const {
+    if (type == ValueType::INT) return Value(-intVal);
+    if (type == ValueType::FLOAT) return Value(-floatVal);
+    if (type == ValueType::BOOL) return Value(boolVal ? int64_t(-1) : int64_t(0));
+    throw std::runtime_error("unary '-' requires a number");
 }
 
 bool Value::operator!=(const Value& other) const {
@@ -267,36 +226,44 @@ Value Value::operator*(const Value& other) const {
         return Value(intVal * other.intVal);
     }
     if (isString() && other.isInt()) {
-        if (other.intVal <= 0) return Value("");
+        if (other.intVal <= 0 || strVal.empty()) return Value("");
+        size_t count = static_cast<size_t>(other.intVal);
+        if (count > SIZE_MAX / strVal.size()) throw std::runtime_error("string repetition overflow");
         std::string res;
-        res.reserve(strVal.size() * static_cast<size_t>(other.intVal));
-        for (int64_t i = 0; i < other.intVal; ++i) res += strVal;
-        return Value(res);
+        res.reserve(strVal.size() * count);
+        for (size_t i = 0; i < count; ++i) res += strVal;
+        return Value(std::move(res));
     }
     if (isInt() && other.isString()) {
-        if (intVal <= 0) return Value("");
+        if (intVal <= 0 || other.strVal.empty()) return Value("");
+        size_t count = static_cast<size_t>(intVal);
+        if (count > SIZE_MAX / other.strVal.size()) throw std::runtime_error("string repetition overflow");
         std::string res;
-        res.reserve(other.strVal.size() * static_cast<size_t>(intVal));
-        for (int64_t i = 0; i < intVal; ++i) res += other.strVal;
-        return Value(res);
+        res.reserve(other.strVal.size() * count);
+        for (size_t i = 0; i < count; ++i) res += other.strVal;
+        return Value(std::move(res));
     }
     if (isList() && other.isInt()) {
-        if (other.intVal <= 0 || !listVal) return Value::makeList();
+        if (other.intVal <= 0 || !listVal || listVal->empty()) return Value::makeList();
+        size_t count = static_cast<size_t>(other.intVal);
+        if (count > SIZE_MAX / listVal->size()) throw std::runtime_error("list repetition overflow");
         std::vector<Value> res;
-        res.reserve(listVal->size() * static_cast<size_t>(other.intVal));
-        for (int64_t i = 0; i < other.intVal; ++i) {
+        res.reserve(listVal->size() * count);
+        for (size_t i = 0; i < count; ++i) {
             res.insert(res.end(), listVal->begin(), listVal->end());
         }
-        return Value(res);
+        return Value(std::move(res));
     }
     if (isInt() && other.isList()) {
-        if (intVal <= 0 || !other.listVal) return Value::makeList();
+        if (intVal <= 0 || !other.listVal || other.listVal->empty()) return Value::makeList();
+        size_t count = static_cast<size_t>(intVal);
+        if (count > SIZE_MAX / other.listVal->size()) throw std::runtime_error("list repetition overflow");
         std::vector<Value> res;
-        res.reserve(other.listVal->size() * static_cast<size_t>(intVal));
-        for (int64_t i = 0; i < intVal; ++i) {
+        res.reserve(other.listVal->size() * count);
+        for (size_t i = 0; i < count; ++i) {
             res.insert(res.end(), other.listVal->begin(), other.listVal->end());
         }
-        return Value(res);
+        return Value(std::move(res));
     }
     return Value(asFloat() * other.asFloat());
 }
@@ -395,6 +362,95 @@ void Value::setIndex(const Value& index, const Value& val) {
         if (!objVal) objVal = std::make_shared<std::unordered_map<std::string, Value>>();
         (*objVal)[index.toString()] = val;
     }
+}
+
+Value Value::power(const Value& other) const {
+    if (type == ValueType::INT && other.type == ValueType::INT && other.intVal >= 0) {
+        int64_t base = intVal;
+        int64_t exp = other.intVal;
+        int64_t res = 1;
+        bool overflow = false;
+        while (exp > 0) {
+            if (exp & 1) {
+                if (base != 0 && std::abs(res) > INT64_MAX / std::abs(base)) { overflow = true; break; }
+                res *= base;
+            }
+            exp >>= 1;
+            if (exp > 0) {
+                if (base != 0 && std::abs(base) > INT64_MAX / std::abs(base)) { overflow = true; break; }
+                base *= base;
+            }
+        }
+        if (!overflow) return Value(res);
+    }
+    return Value(std::pow(asFloat(), other.asFloat()));
+}
+
+Value Value::slice(const Value& startVal, const Value& endVal, const Value& stepVal) const {
+    int64_t step = stepVal.isNil() ? 1 : stepVal.asInt();
+    if (step == 0) throw std::runtime_error("slice step cannot be zero");
+    if (isList()) {
+        if (!listVal) return Value::makeList();
+        int64_t n = static_cast<int64_t>(listVal->size());
+        int64_t start = startVal.isNil() ? (step > 0 ? 0 : n - 1) : startVal.asInt();
+        int64_t end = endVal.isNil() ? (step > 0 ? n : -n - 1) : endVal.asInt();
+        if (start < 0) start += n;
+        if (end < 0) end += n;
+        if (step > 0) {
+            if (start < 0) start = 0;
+            if (end > n) end = n;
+        } else {
+            if (start >= n) start = n - 1;
+            if (end < -1) end = -1;
+        }
+        std::vector<Value> res;
+        if (step > 0) {
+            for (int64_t i = start; i < end; i += step) res.push_back((*listVal)[static_cast<size_t>(i)]);
+        } else {
+            for (int64_t i = start; i > end; i += step) res.push_back((*listVal)[static_cast<size_t>(i)]);
+        }
+        return Value(std::move(res));
+    }
+    if (isString()) {
+        int64_t n = static_cast<int64_t>(strVal.size());
+        int64_t start = startVal.isNil() ? (step > 0 ? 0 : n - 1) : startVal.asInt();
+        int64_t end = endVal.isNil() ? (step > 0 ? n : -n - 1) : endVal.asInt();
+        if (start < 0) start += n;
+        if (end < 0) end += n;
+        if (step > 0) {
+            if (start < 0) start = 0;
+            if (end > n) end = n;
+        } else {
+            if (start >= n) start = n - 1;
+            if (end < -1) end = -1;
+        }
+        std::string res;
+        if (step > 0) {
+            for (int64_t i = start; i < end; i += step) res.push_back(strVal[static_cast<size_t>(i)]);
+        } else {
+            for (int64_t i = start; i > end; i += step) res.push_back(strVal[static_cast<size_t>(i)]);
+        }
+        return Value(std::move(res));
+    }
+    return Value();
+}
+
+bool Value::contains(const Value& item) const {
+    if (isList()) {
+        if (!listVal) return false;
+        for (const auto& el : *listVal) {
+            if (el == item) return true;
+        }
+        return false;
+    }
+    if (isObject()) {
+        if (!objVal) return false;
+        return objVal->find(item.toString()) != objVal->end();
+    }
+    if (isString()) {
+        return strVal.find(item.toString()) != std::string::npos;
+    }
+    return false;
 }
 
 Value Value::getProperty(const std::string& key) const {

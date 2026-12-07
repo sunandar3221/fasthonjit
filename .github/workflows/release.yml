@@ -37,6 +37,7 @@ jobs:
           ./fasthonjit.exe --jit-info
           ./fasthonjit.exe build main.fsn -o test_main.exe
           echo "Agus" | ./test_main.exe
+          python tests/run_ci_tests.py ./fasthonjit.exe
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
@@ -111,6 +112,7 @@ jobs:
           # Test Linux AOT build
           ./fasthonjit-linux-x64 build main.fsn --target linux -o test_main_linux
           echo "Agus" | ./test_main_linux
+          python3 tests/run_ci_tests.py ./fasthonjit-linux-x64
 
           # Test Android AOT build
           NDK_DIR=$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)

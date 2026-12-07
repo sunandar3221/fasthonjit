@@ -1,0 +1,82 @@
+use json
+
+# 1. Bug fixes: float division, JIT const-pool ops, for-loop continue & negative step
+print "div:", 5 / 2
+
+fn add_const_jit(x)
+    x = x + 100
+    return x
+end
+print "jit_const:", add_const_jit(23)
+
+sum_pos = 0
+for i = 1, 10 do
+    if i == 5
+        continue
+    end
+    sum_pos += i
+end
+print "for_continue:", sum_pos
+
+sum_neg = 0
+for i = 10, 1, -2 do
+    sum_neg += i
+end
+print "for_neg:", sum_neg
+
+arr = [10, 20, 30, 40, 50]
+sum_in = 0
+for x in arr do
+    if x == 30
+        continue
+    end
+    sum_in += x
+end
+print "for_in_continue:", sum_in
+
+# 2. New syntax: compound assign, power, map literal, slice, range, in, ternary, match, numbers, unary +
+v = 10
+v += 5
+v -= 3
+v *= 2
+v %= 7
+print "compound:", v
+
+print "pow:", 2 ** 3 ** 2
+print "hex_bin_num:", 0xFF, 0b1010, 1_000_000, +42
+
+cfg = { name: "Fasthon", ver: 3 }
+print "map:", cfg["name"], cfg.ver
+
+print "slice_list:", arr[1:4]
+print "slice_rev:", arr[::-1]
+s = "FasthonJIT"
+print "slice_str:", s[0:7]
+
+r_sum = 0
+for i in 1..5 do
+    r_sum += i
+end
+r_exc = 0
+for i in 0..<5 do
+    r_exc += i
+end
+print "range:", r_sum, r_exc
+
+print "in_ops:", (20 in arr), (99 not in arr), ("JIT" in s)
+print "ternary:", (v > 0 ? "pos" : "neg")
+
+match cfg.ver
+    case 1, 2
+        print "match:", "old"
+    case 3
+        print "match:", "v3"
+    else
+        print "match:", "other"
+end
+
+# 3. String interpolation & JSON
+name = "World"
+print "interp:", "Hello ${name} ${1 + 2} \$raw"
+parsed = json.loads("{\"a\":1,\"b\":[2,3]}")
+print "json:", parsed["a"], len(parsed["b"])

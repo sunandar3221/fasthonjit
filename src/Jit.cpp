@@ -186,6 +186,12 @@ void X64Emitter::emitEpilogue(int frameSize) {
 }
 
 void X64Emitter::movRegImm64(Reg dst, int64_t imm) {
+    if (imm == 0) {
+        if (dst >= 8) emitRex(false, true, false, true);
+        emit8(0x31);
+        emit8(0xc0 | ((dst & 7) << 3) | (dst & 7));
+        return;
+    }
     emitRex(true, false, false, dst >= 8);
     emit8(0xb8 + (dst & 7));
     emit64(static_cast<uint64_t>(imm));
@@ -617,7 +623,7 @@ void Arm64Emitter::movStackReg(int stackDisp, Reg src) {
     } else {
         movRegImm64(X9, stackDisp);
         // str src, [sp, x9]
-        emit32(0xf8296bf0 | (src & 0x1f));
+        emit32(0xf8296be0 | (src & 0x1f));
     }
 }
 
@@ -629,7 +635,7 @@ void Arm64Emitter::movRegStack(Reg dst, int stackDisp) {
     } else {
         movRegImm64(X9, stackDisp);
         // ldr dst, [sp, x9]
-        emit32(0xf8696bf0 | (dst & 0x1f));
+        emit32(0xf8696be0 | (dst & 0x1f));
     }
 }
 
@@ -884,16 +890,13 @@ bool JitCompiler::canCompileInt(Chunk* chunk) {
                 if (ip + 2 > chunk->code.size()) return false;
                 ip += 2;
                 break;
-            case OpCode::OP_GET_GLOBAL: {
-                if (ip + 2 > chunk->code.size()) return false;
-                ip += 2;
-                break;
-            }
+            case OpCode::OP_GET_GLOBAL:
+            case OpCode::OP_DIV:
+            case OpCode::OP_MOD:
+                return false;
             case OpCode::OP_ADD:
             case OpCode::OP_SUB:
             case OpCode::OP_MUL:
-            case OpCode::OP_DIV:
-            case OpCode::OP_MOD:
             case OpCode::OP_NEGATE:
             case OpCode::OP_NOT:
             case OpCode::OP_EQUAL:
@@ -1457,23 +1460,29 @@ bool JitCompiler::compileChunkX64(Chunk* chunk, JitEngine* engine) {
             }
             case OpCode::OP_ADD_LOCAL_INT: {
                 uint16_t slot = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
-                int16_t imm = static_cast<int16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t constIdx = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
                 ip += 4;
+                if (constIdx >= chunk->constants.size() || !chunk->constants[constIdx].isInt()) return false;
+                int64_t imm = chunk->constants[constIdx].intVal;
+                if (imm < INT32_MIN || imm > INT32_MAX) return false;
                 if (slot < MAX_REG_LOCALS_X64) {
-                    emitter.addRegImm(kLocalRegsX64[slot], imm);
+                    emitter.addRegImm(kLocalRegsX64[slot], static_cast<int32_t>(imm));
                 } else {
-                    emitter.addStackImm(emitter.getLocalDisp(slot), imm);
+                    emitter.addStackImm(emitter.getLocalDisp(slot), static_cast<int32_t>(imm));
                 }
                 break;
             }
             case OpCode::OP_SUB_LOCAL_INT: {
                 uint16_t slot = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
-                int16_t imm = static_cast<int16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t constIdx = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
                 ip += 4;
+                if (constIdx >= chunk->constants.size() || !chunk->constants[constIdx].isInt()) return false;
+                int64_t imm = chunk->constants[constIdx].intVal;
+                if (imm < INT32_MIN || imm > INT32_MAX) return false;
                 if (slot < MAX_REG_LOCALS_X64) {
-                    emitter.subRegImm(kLocalRegsX64[slot], imm);
+                    emitter.subRegImm(kLocalRegsX64[slot], static_cast<int32_t>(imm));
                 } else {
-                    emitter.subStackImm(emitter.getLocalDisp(slot), imm);
+                    emitter.subStackImm(emitter.getLocalDisp(slot), static_cast<int32_t>(imm));
                 }
                 break;
             }
@@ -1482,14 +1491,17 @@ bool JitCompiler::compileChunkX64(Chunk* chunk, JitEngine* engine) {
             case OpCode::OP_JUMP_IF_LOCAL_LE_CONST:
             case OpCode::OP_JUMP_IF_LOCAL_LT_CONST: {
                 uint16_t slot = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
-                int16_t imm = static_cast<int16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t constIdx = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
                 uint16_t offset = static_cast<uint16_t>((code[ip + 4] << 8) | code[ip + 5]);
                 ip += 6;
+                if (constIdx >= chunk->constants.size() || !chunk->constants[constIdx].isInt()) return false;
+                int64_t imm = chunk->constants[constIdx].intVal;
+                if (imm < INT32_MIN || imm > INT32_MAX) return false;
 
                 if (slot < MAX_REG_LOCALS_X64) {
-                    emitter.cmpRegImm(kLocalRegsX64[slot], imm);
+                    emitter.cmpRegImm(kLocalRegsX64[slot], static_cast<int32_t>(imm));
                 } else {
-                    emitter.cmpStackImm(emitter.getLocalDisp(slot), imm);
+                    emitter.cmpStackImm(emitter.getLocalDisp(slot), static_cast<int32_t>(imm));
                 }
                 uint8_t cc = 0x8d; // jge
                 if (op == OpCode::OP_JUMP_IF_LOCAL_GT_CONST) cc = 0x8f; // jg
@@ -2125,23 +2137,29 @@ bool JitCompiler::compileChunkArm64(Chunk* chunk, JitEngine* engine) {
             }
             case OpCode::OP_ADD_LOCAL_INT: {
                 uint16_t slot = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
-                int16_t imm = static_cast<int16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t constIdx = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
                 ip += 4;
+                if (constIdx >= chunk->constants.size() || !chunk->constants[constIdx].isInt()) return false;
+                int64_t imm = chunk->constants[constIdx].intVal;
+                if (imm < INT32_MIN || imm > INT32_MAX) return false;
                 if (slot < MAX_REG_LOCALS_ARM64) {
-                    emitter.addRegImm(kLocalRegsArm64[slot], imm);
+                    emitter.addRegImm(kLocalRegsArm64[slot], static_cast<int32_t>(imm));
                 } else {
-                    emitter.addStackImm(emitter.getLocalDisp(slot), imm);
+                    emitter.addStackImm(emitter.getLocalDisp(slot), static_cast<int32_t>(imm));
                 }
                 break;
             }
             case OpCode::OP_SUB_LOCAL_INT: {
                 uint16_t slot = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
-                int16_t imm = static_cast<int16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t constIdx = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
                 ip += 4;
+                if (constIdx >= chunk->constants.size() || !chunk->constants[constIdx].isInt()) return false;
+                int64_t imm = chunk->constants[constIdx].intVal;
+                if (imm < INT32_MIN || imm > INT32_MAX) return false;
                 if (slot < MAX_REG_LOCALS_ARM64) {
-                    emitter.subRegImm(kLocalRegsArm64[slot], imm);
+                    emitter.subRegImm(kLocalRegsArm64[slot], static_cast<int32_t>(imm));
                 } else {
-                    emitter.subStackImm(emitter.getLocalDisp(slot), imm);
+                    emitter.subStackImm(emitter.getLocalDisp(slot), static_cast<int32_t>(imm));
                 }
                 break;
             }
@@ -2150,14 +2168,17 @@ bool JitCompiler::compileChunkArm64(Chunk* chunk, JitEngine* engine) {
             case OpCode::OP_JUMP_IF_LOCAL_LE_CONST:
             case OpCode::OP_JUMP_IF_LOCAL_LT_CONST: {
                 uint16_t slot = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
-                int16_t imm = static_cast<int16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t constIdx = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
                 uint16_t offset = static_cast<uint16_t>((code[ip + 4] << 8) | code[ip + 5]);
                 ip += 6;
+                if (constIdx >= chunk->constants.size() || !chunk->constants[constIdx].isInt()) return false;
+                int64_t imm = chunk->constants[constIdx].intVal;
+                if (imm < INT32_MIN || imm > INT32_MAX) return false;
 
                 if (slot < MAX_REG_LOCALS_ARM64) {
-                    emitter.cmpRegImm(kLocalRegsArm64[slot], imm);
+                    emitter.cmpRegImm(kLocalRegsArm64[slot], static_cast<int32_t>(imm));
                 } else {
-                    emitter.cmpStackImm(emitter.getLocalDisp(slot), imm);
+                    emitter.cmpStackImm(emitter.getLocalDisp(slot), static_cast<int32_t>(imm));
                 }
                 Arm64Emitter::Cond cond = Arm64Emitter::Cond::GE;
                 if (op == OpCode::OP_JUMP_IF_LOCAL_GT_CONST) cond = Arm64Emitter::Cond::GT;

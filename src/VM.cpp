@@ -16,6 +16,10 @@
 #include <unistd.h>
 #endif
 
+#if !defined(__GNUC__) && !defined(__clang__)
+#define __builtin_expect(x, v) (x)
+#endif
+
 VM::VM() {
     stack_.resize(STACK_MAX);
     frames_.resize(FRAMES_MAX);
@@ -415,7 +419,6 @@ Value VM::run(Chunk* chunk) {
                 const Value& b = *(top - 1);
                 if (a.type == ValueType::INT && b.type == ValueType::INT) {
                     a.intVal += b.intVal;
-                    a.floatVal = static_cast<double>(a.intVal);
                 } else if (a.isString()) {
                     if (b.isString()) {
                         a.strVal.append(b.strVal);
@@ -519,18 +522,15 @@ Value VM::run(Chunk* chunk) {
                 bool b = !a.isTruthy();
                 a.type = ValueType::BOOL;
                 a.boolVal = b;
-                a.intVal = b ? 1 : 0;
-                a.floatVal = b ? 1.0 : 0.0;
                 break;
             }
             case OpCode::OP_EQUAL: {
                 Value& a = *(top - 2);
                 const Value& b = *(top - 1);
                 if (a.type == ValueType::INT && b.type == ValueType::INT) {
+                    bool res = (a.intVal == b.intVal);
                     a.type = ValueType::BOOL;
-                    a.boolVal = (a.intVal == b.intVal);
-                    a.intVal = a.boolVal ? 1 : 0;
-                    a.floatVal = a.boolVal ? 1.0 : 0.0;
+                    a.boolVal = res;
                 } else {
                     a = Value(a == b);
                 }
@@ -541,10 +541,9 @@ Value VM::run(Chunk* chunk) {
                 Value& a = *(top - 2);
                 const Value& b = *(top - 1);
                 if (a.type == ValueType::INT && b.type == ValueType::INT) {
+                    bool res = (a.intVal != b.intVal);
                     a.type = ValueType::BOOL;
-                    a.boolVal = (a.intVal != b.intVal);
-                    a.intVal = a.boolVal ? 1 : 0;
-                    a.floatVal = a.boolVal ? 1.0 : 0.0;
+                    a.boolVal = res;
                 } else {
                     a = Value(a != b);
                 }
@@ -558,10 +557,9 @@ Value VM::run(Chunk* chunk) {
                     runtimeError("TypeError", "Operator '<' tidak dapat membandingkan '" + a.getTypeName() + "' dengan '" + b.getTypeName() + "'.", curChunk, ip, frameCount, "", "Periksa apakah variabel bernilai 'nil' sebelum melakukan perbandingan.");
                 }
                 if (a.type == ValueType::INT && b.type == ValueType::INT) {
+                    bool res = (a.intVal < b.intVal);
                     a.type = ValueType::BOOL;
-                    a.boolVal = (a.intVal < b.intVal);
-                    a.intVal = a.boolVal ? 1 : 0;
-                    a.floatVal = a.boolVal ? 1.0 : 0.0;
+                    a.boolVal = res;
                 } else {
                     a = Value(a < b);
                 }
@@ -575,10 +573,9 @@ Value VM::run(Chunk* chunk) {
                     runtimeError("TypeError", "Operator '<=' tidak dapat membandingkan '" + a.getTypeName() + "' dengan '" + b.getTypeName() + "'.", curChunk, ip, frameCount, "", "Periksa apakah variabel bernilai 'nil' sebelum melakukan perbandingan.");
                 }
                 if (a.type == ValueType::INT && b.type == ValueType::INT) {
+                    bool res = (a.intVal <= b.intVal);
                     a.type = ValueType::BOOL;
-                    a.boolVal = (a.intVal <= b.intVal);
-                    a.intVal = a.boolVal ? 1 : 0;
-                    a.floatVal = a.boolVal ? 1.0 : 0.0;
+                    a.boolVal = res;
                 } else {
                     a = Value(a <= b);
                 }
@@ -592,10 +589,9 @@ Value VM::run(Chunk* chunk) {
                     runtimeError("TypeError", "Operator '>' tidak dapat membandingkan '" + a.getTypeName() + "' dengan '" + b.getTypeName() + "'.", curChunk, ip, frameCount, "", "Periksa apakah variabel bernilai 'nil' sebelum melakukan perbandingan.");
                 }
                 if (a.type == ValueType::INT && b.type == ValueType::INT) {
+                    bool res = (a.intVal > b.intVal);
                     a.type = ValueType::BOOL;
-                    a.boolVal = (a.intVal > b.intVal);
-                    a.intVal = a.boolVal ? 1 : 0;
-                    a.floatVal = a.boolVal ? 1.0 : 0.0;
+                    a.boolVal = res;
                 } else {
                     a = Value(a > b);
                 }
@@ -609,10 +605,9 @@ Value VM::run(Chunk* chunk) {
                     runtimeError("TypeError", "Operator '>=' tidak dapat membandingkan '" + a.getTypeName() + "' dengan '" + b.getTypeName() + "'.", curChunk, ip, frameCount, "", "Periksa apakah variabel bernilai 'nil' sebelum melakukan perbandingan.");
                 }
                 if (a.type == ValueType::INT && b.type == ValueType::INT) {
+                    bool res = (a.intVal >= b.intVal);
                     a.type = ValueType::BOOL;
-                    a.boolVal = (a.intVal >= b.intVal);
-                    a.intVal = a.boolVal ? 1 : 0;
-                    a.floatVal = a.boolVal ? 1.0 : 0.0;
+                    a.boolVal = res;
                 } else {
                     a = Value(a >= b);
                 }
@@ -1426,7 +1421,7 @@ Value VM::run(Chunk* chunk) {
                 Value prop = *(--top);
                 Value tgt = *(--top);
                 std::string propName = prop.toString();
-                if (tgt.isObject()) {
+                if (tgt.isObject() && tgt.objVal) {
                     auto it = tgt.objVal->find(propName);
                     if (it != tgt.objVal->end()) {
                         *top++ = it->second;
@@ -1630,15 +1625,124 @@ Value VM::run(Chunk* chunk) {
                     }
                 } else if (loc.type == ValueType::INT && val.type == ValueType::INT) {
                     loc.intVal += val.intVal;
-                    loc.floatVal = static_cast<double>(loc.intVal);
                 } else if (loc.type == ValueType::LIST && val.type == ValueType::LIST) {
                     if (val.listVal) {
                         if (!loc.listVal) loc.listVal = std::make_shared<std::vector<Value>>();
-                        loc.listVal->insert(loc.listVal->end(), val.listVal->begin(), val.listVal->end());
+                        if (loc.listVal == val.listVal) {
+                            auto copy = *val.listVal;
+                            loc.listVal->insert(loc.listVal->end(), copy.begin(), copy.end());
+                        } else {
+                            loc.listVal->insert(loc.listVal->end(), val.listVal->begin(), val.listVal->end());
+                        }
                     }
                 } else {
                     loc = loc + val;
                 }
+                break;
+            }
+            case OpCode::OP_POW: {
+                Value b = *(--top);
+                Value a = *(--top);
+                *top++ = a.power(b);
+                break;
+            }
+            case OpCode::OP_IN: {
+                Value container = *(--top);
+                Value item = *(--top);
+                *top++ = Value(container.contains(item));
+                break;
+            }
+            case OpCode::OP_BUILD_MAP: {
+                uint16_t count = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                ip += 2;
+                std::unordered_map<std::string, Value> obj;
+                obj.reserve(count);
+                Value* base = top - count * 2;
+                for (uint16_t i = 0; i < count; ++i) {
+                    obj[base[i * 2].toString()] = base[i * 2 + 1];
+                }
+                top = base;
+                *top++ = Value(std::move(obj));
+                break;
+            }
+            case OpCode::OP_SLICE: {
+                Value step = *(--top);
+                Value end = *(--top);
+                Value start = *(--top);
+                Value tgt = *(--top);
+                *top++ = tgt.slice(start, end, step);
+                break;
+            }
+            case OpCode::OP_BUILD_RANGE: {
+                bool inclusive = (code[ip++] != 0);
+                Value endVal = *(--top);
+                Value startVal = *(--top);
+                int64_t s = startVal.asInt();
+                int64_t e = endVal.asInt();
+                std::vector<Value> list;
+                if (inclusive) {
+                    if (s <= e) {
+                        list.reserve(static_cast<size_t>(e - s + 1));
+                        for (int64_t i = s; i <= e; ++i) list.emplace_back(i);
+                    }
+                } else {
+                    if (s < e) {
+                        list.reserve(static_cast<size_t>(e - s));
+                        for (int64_t i = s; i < e; ++i) list.emplace_back(i);
+                    }
+                }
+                *top++ = Value(std::move(list));
+                break;
+            }
+            case OpCode::OP_STORE_LOCAL: {
+                uint16_t slot = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                ip += 2;
+                slots[slot] = *(--top);
+                break;
+            }
+            case OpCode::OP_STORE_GLOBAL: {
+                uint16_t idx = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                ip += 2;
+                globals_[curChunk->constants[idx].strVal] = *(--top);
+                break;
+            }
+            case OpCode::OP_POP_JUMP_IF_FALSE: {
+                uint16_t offset = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                ip += 2;
+                Value cond = *(--top);
+                if (!cond.isTruthy()) ip += offset;
+                break;
+            }
+            case OpCode::OP_JUMP_IF_LOCAL_GE_LOCAL: {
+                uint16_t s1 = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                uint16_t s2 = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t offset = static_cast<uint16_t>((code[ip + 4] << 8) | code[ip + 5]);
+                ip += 6;
+                if (slots[s1] >= slots[s2]) ip += offset;
+                break;
+            }
+            case OpCode::OP_JUMP_IF_LOCAL_GT_LOCAL: {
+                uint16_t s1 = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                uint16_t s2 = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t offset = static_cast<uint16_t>((code[ip + 4] << 8) | code[ip + 5]);
+                ip += 6;
+                if (slots[s1] > slots[s2]) ip += offset;
+                break;
+            }
+            case OpCode::OP_JUMP_IF_LOCAL_LE_LOCAL: {
+                uint16_t s1 = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                uint16_t s2 = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t offset = static_cast<uint16_t>((code[ip + 4] << 8) | code[ip + 5]);
+                ip += 6;
+                if (slots[s1] <= slots[s2]) ip += offset;
+                break;
+            }
+            case OpCode::OP_JUMP_IF_LOCAL_LT_LOCAL: {
+                uint16_t s1 = static_cast<uint16_t>((code[ip] << 8) | code[ip + 1]);
+                uint16_t s2 = static_cast<uint16_t>((code[ip + 2] << 8) | code[ip + 3]);
+                uint16_t offset = static_cast<uint16_t>((code[ip + 4] << 8) | code[ip + 5]);
+                ip += 6;
+                if (slots[s1] < slots[s2]) ip += offset;
                 break;
             }
         }

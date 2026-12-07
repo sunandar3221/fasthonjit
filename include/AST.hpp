@@ -269,3 +269,70 @@ class ContinueStmt : public Stmt {
 public:
     ContinueStmt(int l = 0, int c = 0) : Stmt(l, c) {}
 };
+
+class MapLiteralExpr : public Expr {
+public:
+    std::vector<std::pair<std::unique_ptr<Expr>, std::unique_ptr<Expr>>> entries;
+    MapLiteralExpr(std::vector<std::pair<std::unique_ptr<Expr>, std::unique_ptr<Expr>>> e, int l = 0, int c = 0)
+        : Expr(l, c), entries(std::move(e)) {}
+};
+
+class SliceExpr : public Expr {
+public:
+    std::unique_ptr<Expr> target;
+    std::unique_ptr<Expr> start;
+    std::unique_ptr<Expr> end;
+    std::unique_ptr<Expr> step;
+    SliceExpr(std::unique_ptr<Expr> tgt, std::unique_ptr<Expr> s, std::unique_ptr<Expr> e, std::unique_ptr<Expr> st, int l = 0, int c = 0)
+        : Expr(l, c), target(std::move(tgt)), start(std::move(s)), end(std::move(e)), step(std::move(st)) {}
+};
+
+class RangeExpr : public Expr {
+public:
+    std::unique_ptr<Expr> start;
+    std::unique_ptr<Expr> end;
+    bool inclusive;
+    RangeExpr(std::unique_ptr<Expr> s, std::unique_ptr<Expr> e, bool inc = true, int l = 0, int c = 0)
+        : Expr(l, c), start(std::move(s)), end(std::move(e)), inclusive(inc) {}
+};
+
+class TernaryExpr : public Expr {
+public:
+    std::unique_ptr<Expr> condition;
+    std::unique_ptr<Expr> thenExpr;
+    std::unique_ptr<Expr> elseExpr;
+    TernaryExpr(std::unique_ptr<Expr> cond, std::unique_ptr<Expr> t, std::unique_ptr<Expr> e, int l = 0, int c = 0)
+        : Expr(l, c), condition(std::move(cond)), thenExpr(std::move(t)), elseExpr(std::move(e)) {}
+};
+
+class ForStmt : public Stmt {
+public:
+    std::string varName;
+    std::unique_ptr<Expr> start;
+    std::unique_ptr<Expr> end;
+    std::unique_ptr<Expr> step;
+    bool inclusive;
+    std::unique_ptr<BlockStmt> body;
+    ForStmt(std::string v, std::unique_ptr<Expr> s, std::unique_ptr<Expr> e, std::unique_ptr<Expr> st, bool inc, std::unique_ptr<BlockStmt> b, int l = 0, int c = 0)
+        : Stmt(l, c), varName(std::move(v)), start(std::move(s)), end(std::move(e)), step(std::move(st)), inclusive(inc), body(std::move(b)) {}
+};
+
+class ForInStmt : public Stmt {
+public:
+    std::string varName;
+    std::unique_ptr<Expr> iterable;
+    std::unique_ptr<BlockStmt> body;
+    ForInStmt(std::string v, std::unique_ptr<Expr> it, std::unique_ptr<BlockStmt> b, int l = 0, int c = 0)
+        : Stmt(l, c), varName(std::move(v)), iterable(std::move(it)), body(std::move(b)) {}
+};
+
+class MatchStmt : public Stmt {
+public:
+    std::unique_ptr<Expr> subject;
+    std::vector<std::pair<std::vector<std::unique_ptr<Expr>>, std::unique_ptr<BlockStmt>>> cases;
+    std::unique_ptr<BlockStmt> elseBranch;
+    MatchStmt(std::unique_ptr<Expr> subj,
+              std::vector<std::pair<std::vector<std::unique_ptr<Expr>>, std::unique_ptr<BlockStmt>>> c,
+              std::unique_ptr<BlockStmt> eb = nullptr, int l = 0, int col = 0)
+        : Stmt(l, col), subject(std::move(subj)), cases(std::move(c)), elseBranch(std::move(eb)) {}
+};

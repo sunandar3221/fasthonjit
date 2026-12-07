@@ -47,15 +47,23 @@ enum class TokenType {
     END,
     THEN,
     DO,
+    MATCH,
+    CASE,
 
     AND,
     OR,
     NOT,
 
     ASSIGN,
+    PLUS_ASSIGN,
+    MINUS_ASSIGN,
+    STAR_ASSIGN,
+    SLASH_ASSIGN,
+    PERCENT_ASSIGN,
     PLUS,
     MINUS,
     STAR,
+    STAR_STAR,
     SLASH,
     PERCENT,
     EQUAL_EQUAL,
@@ -69,8 +77,15 @@ enum class TokenType {
     RPAREN,
     LBRACKET,
     RBRACKET,
+    LBRACE,
+    RBRACE,
     COMMA,
-    DOT
+    DOT,
+    DOT_DOT,
+    DOT_DOT_LT,
+    COLON,
+    QUESTION,
+    ARROW
 };
 
 struct Token {

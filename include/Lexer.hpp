@@ -20,10 +20,8 @@ private:
     std::vector<int> indentStack_;
     int bracketNesting_;
     bool atLineStart_;
-    std::unordered_map<std::string, TokenType> keywords_;
+    static const std::unordered_map<std::string, TokenType>& getKeywords();
     std::vector<std::string> errors_;
-
-    void initKeywords();
     bool isAtEnd() const;
     char peek() const;
     char peekNext() const;

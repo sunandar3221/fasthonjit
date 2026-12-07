@@ -44,10 +44,10 @@ void Repl::run() {
             }
             return false;
         };
-        return startsWithWord("if") || startsWithWord("else") || startsWithWord("elif") ||
-               startsWithWord("while") || startsWithWord("loop") || startsWithWord("for") ||
-               startsWithWord("repeat") || startsWithWord("fn") ||
-               startsWithWord("def") || startsWithWord("func") || startsWithWord("function");
+        return startsWithWord("if") || startsWithWord("while") || startsWithWord("loop") ||
+               startsWithWord("for") || startsWithWord("repeat") || startsWithWord("match") ||
+               startsWithWord("fn") || startsWithWord("def") ||
+               startsWithWord("func") || startsWithWord("function");
     };
 
     auto isBlockContinuation = [](const std::string& trimmed) {

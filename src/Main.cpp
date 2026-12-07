@@ -29,7 +29,7 @@ int main(int argc, char* argv[]) {
 
     std::string arg1 = argv[1];
     if (arg1 == "-v" || arg1 == "--version" || arg1 == "version") {
-        std::cout << "FasthonJIT v2.0.0 (Ultra High-Performance JIT Engine)\n";
+        std::cout << "FasthonJIT v3.0.0 (Ultra High-Performance JIT Engine)\n";
         return 0;
     }
     if (arg1 == "--jit-info" || arg1 == "-j") {

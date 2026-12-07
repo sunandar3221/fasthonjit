@@ -26,6 +26,10 @@
 #include <sys/wait.h>
 #endif
 
+#if !defined(__GNUC__) && !defined(__clang__)
+#define __builtin_expect(x, v) (x)
+#endif
+
 std::string StandardLibrary::appTitle_ = "Fasthon App";
 int StandardLibrary::windowWidth_ = 800;
 int StandardLibrary::windowHeight_ = 600;
@@ -65,8 +69,7 @@ Value StandardLibrary::print(const std::vector<Value>& args) {
         if (i > 0) out += " ";
         out += args[i].toString();
     }
-    std::cout << out << "\n";
-    std::cout.flush();
+    std::cout << out << '\n';
     return Value(out + "\n");
 }
 

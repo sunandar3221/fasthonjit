@@ -56,7 +56,19 @@ enum class OpCode : uint8_t {
     OP_JUMP_IF_LOCAL_LE_CONST,
     OP_JUMP_IF_LOCAL_LT_CONST,
     OP_FAST_LOOP,
-    OP_APPEND_LOCAL
+    OP_APPEND_LOCAL,
+    OP_POW,
+    OP_IN,
+    OP_BUILD_MAP,
+    OP_SLICE,
+    OP_BUILD_RANGE,
+    OP_STORE_LOCAL,
+    OP_STORE_GLOBAL,
+    OP_POP_JUMP_IF_FALSE,
+    OP_JUMP_IF_LOCAL_GE_LOCAL,
+    OP_JUMP_IF_LOCAL_GT_LOCAL,
+    OP_JUMP_IF_LOCAL_LE_LOCAL,
+    OP_JUMP_IF_LOCAL_LT_LOCAL
 };
 
 class Chunk {
@@ -67,6 +79,7 @@ public:
     std::vector<uint8_t> code;
     std::vector<Value> constants;
     std::vector<Chunk*> cachedChunks;
+    std::vector<uint16_t> cachedBuiltins;
     std::unordered_map<std::string, int> localIndices;
     std::vector<int> lines;
     std::vector<int> columns;

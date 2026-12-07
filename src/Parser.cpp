@@ -190,7 +190,7 @@ const Token& Parser::previous() const {
     return tokens_[cursor_ - 1];
 }
 
-Token Parser::advance() {
+const Token& Parser::advance() {
     if (!isAtEnd()) cursor_++;
     return previous();
 }
@@ -240,7 +240,13 @@ bool Parser::isIndexOrPropAssign() const {
             break;
         }
     }
-    return hasAccess && (i < tokens_.size() && tokens_[i].type == TokenType::ASSIGN);
+    return hasAccess && (i < tokens_.size() && (
+        tokens_[i].type == TokenType::ASSIGN ||
+        tokens_[i].type == TokenType::PLUS_ASSIGN ||
+        tokens_[i].type == TokenType::MINUS_ASSIGN ||
+        tokens_[i].type == TokenType::STAR_ASSIGN ||
+        tokens_[i].type == TokenType::SLASH_ASSIGN ||
+        tokens_[i].type == TokenType::PERCENT_ASSIGN));
 }
 
 void Parser::reportError(const std::string& message, const Token& token, const std::string& customRecommendation, const std::string& customHint) {
@@ -306,7 +312,11 @@ std::unique_ptr<Stmt> Parser::parseStatement() {
     if (check(TokenType::IDENTIFIER)) {
         const Token& curTok = peek();
         const Token& nextTok = peekNext();
-        if (nextTok.type != TokenType::ASSIGN && nextTok.type != TokenType::DOT && nextTok.type != TokenType::LBRACKET) {
+        if (nextTok.type != TokenType::ASSIGN && nextTok.type != TokenType::DOT && nextTok.type != TokenType::LBRACKET &&
+            nextTok.type != TokenType::LPAREN &&
+            nextTok.type != TokenType::PLUS_ASSIGN && nextTok.type != TokenType::MINUS_ASSIGN &&
+            nextTok.type != TokenType::STAR_ASSIGN && nextTok.type != TokenType::SLASH_ASSIGN &&
+            nextTok.type != TokenType::PERCENT_ASSIGN) {
             if (curTok.lexeme.size() >= 3 && functionArity_.find(curTok.lexeme) == functionArity_.end()) {
                 int maxDist = (curTok.lexeme.size() <= 4) ? 1 : 2;
                 std::string match = Diagnostic::suggestSimilar(curTok.lexeme, Diagnostic::getStatementKeywords(), maxDist);
@@ -337,6 +347,7 @@ std::unique_ptr<Stmt> Parser::parseStatement() {
         case TokenType::WHILE: return parseWhile();
         case TokenType::FOR: return parseFor();
         case TokenType::REPEAT: return parseRepeat();
+        case TokenType::MATCH: return parseMatch();
         case TokenType::VAR: {
             advance(); // consume 'var' or 'let'
             return parseAssignmentOrExpr();
@@ -621,45 +632,22 @@ std::unique_ptr<Stmt> Parser::parseFor() {
         if (!match(TokenType::END)) {
             reportError("Diharapkan 'end' untuk menutup blok 'for'", peek(), "Tambahkan 'end' di akhir blok 'for'.", "Setiap blok 'for' wajib ditutup dengan kata kunci 'end' (gaya Lua).");
         }
-
-        int idNum = ++anonFnCounter_;
-        std::string iterVar = "__iter_" + std::to_string(idNum);
-        std::string idxVar = "__idx_" + std::to_string(idNum);
-        std::string lenVar = "__len_" + std::to_string(idNum);
-
-        auto outerBlock = std::make_unique<BlockStmt>();
-        outerBlock->statements.push_back(std::make_unique<AssignStmt>(iterVar, std::move(iterExpr), line));
-        outerBlock->statements.push_back(std::make_unique<AssignStmt>(idxVar, std::make_unique<LiteralExpr>(Value(static_cast<int64_t>(0)), line), line));
-
-        std::vector<std::unique_ptr<Expr>> lenArgs;
-        lenArgs.push_back(std::make_unique<VarExpr>(iterVar, line));
-        outerBlock->statements.push_back(std::make_unique<AssignStmt>(lenVar, std::make_unique<CallExpr>("len", std::move(lenArgs), line), line));
-
-        auto loopBody = std::make_unique<BlockStmt>();
-        loopBody->statements.push_back(std::make_unique<AssignStmt>(
-            varName,
-            std::make_unique<IndexExpr>(std::make_unique<VarExpr>(iterVar, line), std::make_unique<VarExpr>(idxVar, line), line),
-            line
-        ));
-        for (auto& s : userBody->statements) {
-            loopBody->statements.push_back(std::move(s));
+        if (auto* rangeExpr = dynamic_cast<RangeExpr*>(iterExpr.get())) {
+            return std::make_unique<ForStmt>(
+                varName, std::move(rangeExpr->start), std::move(rangeExpr->end),
+                std::make_unique<LiteralExpr>(Value(static_cast<int64_t>(1)), line),
+                rangeExpr->inclusive, std::move(userBody), line);
         }
-        loopBody->statements.push_back(std::make_unique<AssignStmt>(
-            idxVar,
-            std::make_unique<BinaryExpr>(std::make_unique<VarExpr>(idxVar, line), TokenType::PLUS, std::make_unique<LiteralExpr>(Value(static_cast<int64_t>(1)), line), line),
-            line
-        ));
-
-        auto cond = std::make_unique<BinaryExpr>(std::make_unique<VarExpr>(idxVar, line), TokenType::LESS, std::make_unique<VarExpr>(lenVar, line), line);
-        outerBlock->statements.push_back(std::make_unique<WhileStmt>(std::move(cond), std::move(loopBody), line));
-        return outerBlock;
+        return std::make_unique<ForInStmt>(varName, std::move(iterExpr), std::move(userBody), line);
     }
 
     // 2. Numeric for: for i = start, end [, step] [do] ... end
     // or: for i = start to end [step s] [do] ... end
-    if (match(TokenType::ASSIGN) || (check(TokenType::IDENTIFIER) && peek().lexeme == "to")) {
+    bool isToOnly = (check(TokenType::IDENTIFIER) && peek().lexeme == "to");
+    if (match(TokenType::ASSIGN) || isToOnly) {
         std::unique_ptr<Expr> startExpr = nullptr;
-        if (previous().lexeme == "to") {
+        if (isToOnly) {
+            advance(); // consume 'to'
             startExpr = std::make_unique<LiteralExpr>(Value(static_cast<int64_t>(1)), line);
         } else {
             startExpr = parseExpression();
@@ -690,28 +678,7 @@ std::unique_ptr<Stmt> Parser::parseFor() {
             reportError("Diharapkan 'end' untuk menutup blok 'for'", peek(), "Tambahkan 'end' di akhir blok 'for'.", "Setiap blok 'for' wajib ditutup dengan kata kunci 'end' (gaya Lua).");
         }
 
-        int idNum = ++anonFnCounter_;
-        std::string endVar = "__end_" + std::to_string(idNum);
-        std::string stepVar = "__step_" + std::to_string(idNum);
-
-        auto outerBlock = std::make_unique<BlockStmt>();
-        outerBlock->statements.push_back(std::make_unique<AssignStmt>(varName, std::move(startExpr), line));
-        outerBlock->statements.push_back(std::make_unique<AssignStmt>(endVar, std::move(endExpr), line));
-        outerBlock->statements.push_back(std::make_unique<AssignStmt>(stepVar, std::move(stepExpr), line));
-
-        auto loopBody = std::make_unique<BlockStmt>();
-        for (auto& s : userBody->statements) {
-            loopBody->statements.push_back(std::move(s));
-        }
-        loopBody->statements.push_back(std::make_unique<AssignStmt>(
-            varName,
-            std::make_unique<BinaryExpr>(std::make_unique<VarExpr>(varName, line), TokenType::PLUS, std::make_unique<VarExpr>(stepVar, line), line),
-            line
-        ));
-
-        auto cond = std::make_unique<BinaryExpr>(std::make_unique<VarExpr>(varName, line), TokenType::LESS_EQUAL, std::make_unique<VarExpr>(endVar, line), line);
-        outerBlock->statements.push_back(std::make_unique<WhileStmt>(std::move(cond), std::move(loopBody), line));
-        return outerBlock;
+        return std::make_unique<ForStmt>(varName, std::move(startExpr), std::move(endExpr), std::move(stepExpr), true, std::move(userBody), line);
     }
 
     reportError("Sintaks 'for' tidak valid. Gunakan 'for i = 1, 10 do' atau 'for x in list do'", peek());
@@ -759,6 +726,46 @@ std::unique_ptr<Stmt> Parser::parseRepeat() {
     body->statements.push_back(std::move(ifStmt));
 
     return std::make_unique<WhileStmt>(std::make_unique<LiteralExpr>(Value(true), line), std::move(body), line);
+}
+
+std::unique_ptr<Stmt> Parser::parseMatch() {
+    Token mTok = advance();
+    int line = mTok.line;
+    auto subject = parseExpression();
+    skipNewlines();
+    std::vector<std::pair<std::vector<std::unique_ptr<Expr>>, std::unique_ptr<BlockStmt>>> cases;
+    std::unique_ptr<BlockStmt> elseBranch = nullptr;
+
+    while (!check(TokenType::END) && !isAtEnd()) {
+        skipNewlines();
+        if (match(TokenType::CASE)) {
+            std::vector<std::unique_ptr<Expr>> vals;
+            do {
+                vals.push_back(parseExpression());
+            } while (match(TokenType::COMMA));
+            if (match(TokenType::THEN) || match(TokenType::COLON)) {}
+            if (check(TokenType::NEWLINE)) advance();
+            auto body = std::make_unique<BlockStmt>();
+            while (!check(TokenType::CASE) && !check(TokenType::ELSE) && !check(TokenType::END) && !isAtEnd()) {
+                skipNewlines();
+                if (check(TokenType::CASE) || check(TokenType::ELSE) || check(TokenType::END) || isAtEnd()) break;
+                auto s = parseStatement();
+                if (s) body->statements.push_back(std::move(s));
+            }
+            cases.push_back({std::move(vals), std::move(body)});
+        } else if (match(TokenType::ELSE)) {
+            if (check(TokenType::NEWLINE)) advance();
+            elseBranch = parseBlock(false);
+            break;
+        } else {
+            break;
+        }
+    }
+    skipNewlines();
+    if (!match(TokenType::END)) {
+        reportError("Diharapkan 'end' untuk menutup blok 'match'", peek());
+    }
+    return std::make_unique<MatchStmt>(std::move(subject), std::move(cases), std::move(elseBranch), line, mTok.column);
 }
 
 std::unique_ptr<Stmt> Parser::parseFnDecl() {
@@ -1081,20 +1088,58 @@ std::unique_ptr<Stmt> Parser::parseAssignmentOrExpr() {
         return std::make_unique<AssignStmt>(std::move(name), std::move(val), line);
     }
 
+    if (check(TokenType::IDENTIFIER) && (
+        peekNext().type == TokenType::PLUS_ASSIGN ||
+        peekNext().type == TokenType::MINUS_ASSIGN ||
+        peekNext().type == TokenType::STAR_ASSIGN ||
+        peekNext().type == TokenType::SLASH_ASSIGN ||
+        peekNext().type == TokenType::PERCENT_ASSIGN)) {
+        Token nameTok = advance();
+        Token opTok = advance();
+        TokenType binOp = TokenType::PLUS;
+        if (opTok.type == TokenType::MINUS_ASSIGN) binOp = TokenType::MINUS;
+        else if (opTok.type == TokenType::STAR_ASSIGN) binOp = TokenType::STAR;
+        else if (opTok.type == TokenType::SLASH_ASSIGN) binOp = TokenType::SLASH;
+        else if (opTok.type == TokenType::PERCENT_ASSIGN) binOp = TokenType::PERCENT;
+        auto rhs = parseExpression();
+        if (check(TokenType::NEWLINE)) advance();
+        auto combined = std::make_unique<BinaryExpr>(
+            std::make_unique<VarExpr>(nameTok.lexeme, nameTok.line, nameTok.column),
+            binOp, std::move(rhs), opTok.line, opTok.column);
+        return std::make_unique<AssignStmt>(nameTok.lexeme, std::move(combined), line);
+    }
+
     if (isIndexOrPropAssign()) {
         auto primary = parseCallOrPrimary();
         primary = parsePostfix(std::move(primary));
+        auto makeCompound = [&](std::unique_ptr<Expr> lhs, TokenType assignOp, std::unique_ptr<Expr> rhs, int ln) -> std::unique_ptr<Expr> {
+            if (assignOp == TokenType::ASSIGN) return rhs;
+            TokenType binOp = TokenType::PLUS;
+            if (assignOp == TokenType::MINUS_ASSIGN) binOp = TokenType::MINUS;
+            else if (assignOp == TokenType::STAR_ASSIGN) binOp = TokenType::STAR;
+            else if (assignOp == TokenType::SLASH_ASSIGN) binOp = TokenType::SLASH;
+            else if (assignOp == TokenType::PERCENT_ASSIGN) binOp = TokenType::PERCENT;
+            return std::make_unique<BinaryExpr>(std::move(lhs), binOp, std::move(rhs), ln);
+        };
         if (auto* idxExpr = dynamic_cast<IndexExpr*>(primary.get())) {
-            if (match(TokenType::ASSIGN)) {
+            if (match(TokenType::ASSIGN) || match(TokenType::PLUS_ASSIGN) || match(TokenType::MINUS_ASSIGN) ||
+                match(TokenType::STAR_ASSIGN) || match(TokenType::SLASH_ASSIGN) || match(TokenType::PERCENT_ASSIGN)) {
+                TokenType op = previous().type;
                 auto val = parseExpression();
                 if (check(TokenType::NEWLINE)) advance();
+                if (op != TokenType::ASSIGN) {
+                    reportError("Compound assignment pada index belum didukung langsung, gunakan bentuk 'a[i] = a[i] + x'", previous());
+                }
                 return std::make_unique<IndexAssignStmt>(std::move(idxExpr->target), std::move(idxExpr->index), std::move(val), line);
             }
         }
         if (auto* getExpr = dynamic_cast<GetExpr*>(primary.get())) {
-            if (match(TokenType::ASSIGN)) {
+            if (match(TokenType::ASSIGN) || match(TokenType::PLUS_ASSIGN) || match(TokenType::MINUS_ASSIGN) ||
+                match(TokenType::STAR_ASSIGN) || match(TokenType::SLASH_ASSIGN) || match(TokenType::PERCENT_ASSIGN)) {
+                TokenType op = previous().type;
                 auto val = parseExpression();
                 if (check(TokenType::NEWLINE)) advance();
+                (void)makeCompound;
                 return std::make_unique<SetStmt>(std::move(getExpr->target), std::move(getExpr->property), std::move(val), line);
             }
         }
@@ -1112,7 +1157,17 @@ std::unique_ptr<Stmt> Parser::parseAssignmentOrExpr() {
 }
 
 std::unique_ptr<Expr> Parser::parseExpression() {
-    return parseLogicalOr();
+    auto expr = parseLogicalOr();
+    if (match(TokenType::QUESTION)) {
+        Token qTok = previous();
+        auto thenExpr = parseExpression();
+        if (!match(TokenType::COLON)) {
+            reportError("Diharapkan ':' dalam ekspresi ternary '? :'", peek());
+        }
+        auto elseExpr = parseExpression();
+        return std::make_unique<TernaryExpr>(std::move(expr), std::move(thenExpr), std::move(elseExpr), qTok.line, qTok.column);
+    }
+    return expr;
 }
 
 std::unique_ptr<Expr> Parser::parseLogicalOr() {
@@ -1146,12 +1201,33 @@ std::unique_ptr<Expr> Parser::parseEquality() {
 }
 
 std::unique_ptr<Expr> Parser::parseRelational() {
+    auto expr = parseRange();
+    while (true) {
+        if (match(TokenType::LESS) || match(TokenType::GREATER) ||
+            match(TokenType::LESS_EQUAL) || match(TokenType::GREATER_EQUAL) ||
+            match(TokenType::IN)) {
+            Token opTok = previous();
+            auto right = parseRange();
+            expr = std::make_unique<BinaryExpr>(std::move(expr), opTok.type, std::move(right), opTok.line, opTok.column);
+        } else if (check(TokenType::NOT) && peekNext().type == TokenType::IN) {
+            Token notTok = advance();
+            advance(); // consume 'in'
+            auto right = parseRange();
+            auto inExpr = std::make_unique<BinaryExpr>(std::move(expr), TokenType::IN, std::move(right), notTok.line, notTok.column);
+            expr = std::make_unique<UnaryExpr>(TokenType::NOT, std::move(inExpr), notTok.line, notTok.column);
+        } else {
+            break;
+        }
+    }
+    return expr;
+}
+
+std::unique_ptr<Expr> Parser::parseRange() {
     auto expr = parseAdditive();
-    while (match(TokenType::LESS) || match(TokenType::GREATER) ||
-           match(TokenType::LESS_EQUAL) || match(TokenType::GREATER_EQUAL)) {
+    if (match(TokenType::DOT_DOT) || match(TokenType::DOT_DOT_LT)) {
         Token opTok = previous();
         auto right = parseAdditive();
-        expr = std::make_unique<BinaryExpr>(std::move(expr), opTok.type, std::move(right), opTok.line, opTok.column);
+        return std::make_unique<RangeExpr>(std::move(expr), std::move(right), opTok.type == TokenType::DOT_DOT, opTok.line, opTok.column);
     }
     return expr;
 }
@@ -1177,21 +1253,54 @@ std::unique_ptr<Expr> Parser::parseMultiplicative() {
 }
 
 std::unique_ptr<Expr> Parser::parseUnary() {
-    if (match(TokenType::MINUS) || match(TokenType::NOT)) {
+    if (match(TokenType::MINUS) || match(TokenType::NOT) || match(TokenType::PLUS)) {
         Token opTok = previous();
         auto right = parseUnary();
+        if (opTok.type == TokenType::PLUS) return right;
         return std::make_unique<UnaryExpr>(opTok.type, std::move(right), opTok.line, opTok.column);
     }
-    auto primary = parseCallOrPrimary();
-    return parsePostfix(std::move(primary));
+    return parsePower();
+}
+
+std::unique_ptr<Expr> Parser::parsePower() {
+    auto expr = parsePostfix(parseCallOrPrimary());
+    if (match(TokenType::STAR_STAR)) {
+        Token opTok = previous();
+        auto right = parseUnary();
+        return std::make_unique<BinaryExpr>(std::move(expr), opTok.type, std::move(right), opTok.line, opTok.column);
+    }
+    return expr;
 }
 
 std::unique_ptr<Expr> Parser::parsePostfix(std::unique_ptr<Expr> expr) {
     while (true) {
         if (match(TokenType::LBRACKET)) {
-            auto index = parseExpression();
-            match(TokenType::RBRACKET);
-            expr = std::make_unique<IndexExpr>(std::move(expr), std::move(index));
+            if (check(TokenType::COLON)) {
+                advance();
+                std::unique_ptr<Expr> endExpr = nullptr;
+                std::unique_ptr<Expr> stepExpr = nullptr;
+                if (!check(TokenType::COLON) && !check(TokenType::RBRACKET)) endExpr = parseExpression();
+                if (match(TokenType::COLON)) {
+                    if (!check(TokenType::RBRACKET)) stepExpr = parseExpression();
+                }
+                match(TokenType::RBRACKET);
+                expr = std::make_unique<SliceExpr>(std::move(expr), nullptr, std::move(endExpr), std::move(stepExpr));
+            } else {
+                auto index = parseExpression();
+                if (match(TokenType::COLON)) {
+                    std::unique_ptr<Expr> endExpr = nullptr;
+                    std::unique_ptr<Expr> stepExpr = nullptr;
+                    if (!check(TokenType::COLON) && !check(TokenType::RBRACKET)) endExpr = parseExpression();
+                    if (match(TokenType::COLON)) {
+                        if (!check(TokenType::RBRACKET)) stepExpr = parseExpression();
+                    }
+                    match(TokenType::RBRACKET);
+                    expr = std::make_unique<SliceExpr>(std::move(expr), std::move(index), std::move(endExpr), std::move(stepExpr));
+                } else {
+                    match(TokenType::RBRACKET);
+                    expr = std::make_unique<IndexExpr>(std::move(expr), std::move(index));
+                }
+            }
         } else if (match(TokenType::DOT)) {
             std::string prop = advance().lexeme;
             if (match(TokenType::LPAREN)) {
@@ -1361,8 +1470,18 @@ std::unique_ptr<Expr> Parser::parseCallOrPrimary() {
                     return std::make_unique<CallExpr>(fullName, std::move(args), line, col);
                 }
 
-                auto target = std::make_unique<VarExpr>(id, line, col);
-                return std::make_unique<GetExpr>(std::move(target), std::make_unique<LiteralExpr>(Value(propTok.lexeme)));
+                std::unique_ptr<Expr> target = std::make_unique<VarExpr>(id, line, col);
+                target = std::make_unique<GetExpr>(std::move(target), std::make_unique<LiteralExpr>(Value(propTok.lexeme)));
+                size_t dotPos = fullName.find('.', id.size() + 1);
+                while (dotPos != std::string::npos) {
+                    size_t nextDot = fullName.find('.', dotPos + 1);
+                    std::string seg = (nextDot == std::string::npos)
+                        ? fullName.substr(dotPos + 1)
+                        : fullName.substr(dotPos + 1, nextDot - dotPos - 1);
+                    target = std::make_unique<GetExpr>(std::move(target), std::make_unique<LiteralExpr>(Value(seg)));
+                    dotPos = nextDot;
+                }
+                return target;
             }
         }
 
@@ -1457,12 +1576,94 @@ std::unique_ptr<Expr> Parser::parsePrimary() {
         return std::make_unique<ListLiteralExpr>(std::move(elems), line);
     }
 
+    if (match(TokenType::LBRACE)) {
+        std::vector<std::pair<std::unique_ptr<Expr>, std::unique_ptr<Expr>>> entries;
+        skipNewlines();
+        while (!check(TokenType::RBRACE) && !isAtEnd()) {
+            skipNewlines();
+            if (check(TokenType::RBRACE) || isAtEnd()) break;
+            std::unique_ptr<Expr> key;
+            if (check(TokenType::IDENTIFIER) && peekNext().type == TokenType::COLON) {
+                Token kTok = advance();
+                key = std::make_unique<LiteralExpr>(Value(kTok.lexeme), kTok.line, kTok.column);
+            } else {
+                key = parseExpression();
+            }
+            if (!match(TokenType::COLON)) {
+                reportError("Diharapkan ':' setelah key dalam map literal", peek());
+            }
+            auto val = parseExpression();
+            entries.push_back({std::move(key), std::move(val)});
+            skipNewlines();
+            if (!match(TokenType::COMMA)) break;
+            skipNewlines();
+        }
+        skipNewlines();
+        if (!match(TokenType::RBRACE)) {
+            reportError("Tanda kurung kurawal penutup '}' diharapkan", peek());
+        }
+        return std::make_unique<MapLiteralExpr>(std::move(entries), line);
+    }
+
     if (match(TokenType::LPAREN)) {
+        // Check for arrow lambda: () => expr or (a, b) => expr
+        bool isLambda = false;
+        size_t saveCursor = cursor_;
+        std::vector<std::string> lambdaParams;
+        if (check(TokenType::RPAREN)) {
+            advance();
+            if (check(TokenType::ARROW)) isLambda = true;
+        } else if (check(TokenType::IDENTIFIER)) {
+            bool allIds = true;
+            while (check(TokenType::IDENTIFIER)) {
+                lambdaParams.push_back(advance().lexeme);
+                if (!match(TokenType::COMMA)) break;
+            }
+            if (allIds && match(TokenType::RPAREN) && check(TokenType::ARROW)) {
+                isLambda = true;
+            }
+        }
+        if (isLambda) {
+            advance(); // consume '=>'
+            auto bodyExpr = parseExpression();
+            auto body = std::make_unique<BlockStmt>();
+            body->statements.push_back(std::make_unique<ReturnStmt>(std::move(bodyExpr), line));
+            std::string anonName = "__anon_" + std::to_string(++anonFnCounter_);
+            return std::make_unique<FnExpr>(anonName, std::move(lambdaParams), std::move(body), line);
+        }
+        cursor_ = saveCursor;
         auto expr = parseExpression();
         if (!match(TokenType::RPAREN)) {
             reportError("Tanda kurung penutup ')' diharapkan", peek(), "", "Pastikan menambahkan ')' untuk menutup ekspresi.");
         }
         return expr;
+    }
+
+    if (match(TokenType::FN)) {
+        std::vector<std::string> params;
+        if (match(TokenType::LPAREN)) {
+            if (!check(TokenType::RPAREN)) {
+                do {
+                    if (check(TokenType::IDENTIFIER)) params.push_back(advance().lexeme);
+                    else break;
+                } while (match(TokenType::COMMA));
+            }
+            match(TokenType::RPAREN);
+        }
+        auto body = std::make_unique<BlockStmt>();
+        if (match(TokenType::ARROW)) {
+            auto bodyExpr = parseExpression();
+            body->statements.push_back(std::make_unique<ReturnStmt>(std::move(bodyExpr), line));
+        } else {
+            if (check(TokenType::NEWLINE)) advance();
+            body = parseBlock(false);
+            skipNewlines();
+            if (!match(TokenType::END)) {
+                reportError("Diharapkan 'end' untuk menutup fungsi anonim", peek());
+            }
+        }
+        std::string anonName = "__anon_" + std::to_string(++anonFnCounter_);
+        return std::make_unique<FnExpr>(anonName, std::move(params), std::move(body), line);
     }
 
     if (check(TokenType::IF)) {
@@ -1511,7 +1712,7 @@ std::unique_ptr<Expr> Parser::parsePrimary() {
 
 std::unique_ptr<Expr> Parser::parseStringInterpolation(const Token& strTok) {
     const std::string& text = strTok.lexeme;
-    if (text.find('$') == std::string::npos) {
+    if (text.find('$') == std::string::npos && text.find('\x01') == std::string::npos) {
         return std::make_unique<LiteralExpr>(Value(text), strTok.line, strTok.column);
     }
 
@@ -1519,20 +1720,25 @@ std::unique_ptr<Expr> Parser::parseStringInterpolation(const Token& strTok) {
     std::string currentLit;
     size_t i = 0;
     while (i < text.size()) {
-        if (text[i] == '\\' && i + 1 < text.size() && text[i + 1] == '$') {
+        if (text[i] == '\x01') {
+            currentLit += '$';
+            i++;
+        } else if (text[i] == '\\' && i + 1 < text.size() && text[i + 1] == '$') {
             currentLit += '$';
             i += 2;
         } else if (text[i] == '$' && i + 1 < text.size() && text[i + 1] == '{') {
             size_t startExpr = i + 2;
             int depth = 1;
             size_t j = startExpr;
-            bool inSubStr = false;
+            char inSubQuote = 0;
             while (j < text.size() && depth > 0) {
-                if (text[j] == '"' && (j == 0 || text[j - 1] != '\\')) {
-                    inSubStr = !inSubStr;
-                } else if (!inSubStr) {
-                    if (text[j] == '{') depth++;
-                    else if (text[j] == '}') depth--;
+                char ch = text[j];
+                if (inSubQuote != 0) {
+                    if (ch == inSubQuote && (j == 0 || text[j - 1] != '\\')) inSubQuote = 0;
+                } else {
+                    if (ch == '"' || ch == '\'') inSubQuote = ch;
+                    else if (ch == '{') depth++;
+                    else if (ch == '}') depth--;
                 }
                 if (depth == 0) break;
                 j++;
@@ -1547,11 +1753,17 @@ std::unique_ptr<Expr> Parser::parseStringInterpolation(const Token& strTok) {
                 std::string exprStr = text.substr(startExpr, j - startExpr);
                 Lexer subLexer(exprStr);
                 auto subTokens = subLexer.tokenize();
+                if (subLexer.hasErrors()) {
+                    for (const auto& e : subLexer.getErrors()) errors_.push_back(e);
+                }
                 if (!subLexer.hasErrors() && !subTokens.empty()) {
                     Parser subParser(std::move(subTokens));
                     subParser.setFunctionArity(functionArity_);
                     auto parsed = subParser.parseExpression();
-                    if (parsed) {
+                    if (subParser.hasErrors()) {
+                        for (const auto& e : subParser.getErrors()) errors_.push_back(e);
+                    }
+                    if (parsed && !subParser.hasErrors()) {
                         parts.push_back(std::move(parsed));
                     } else {
                         parts.push_back(std::make_unique<LiteralExpr>(Value("${" + exprStr + "}"), strTok.line, strTok.column));

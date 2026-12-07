@@ -5,8 +5,20 @@ Chunk::Chunk(std::string chunkName, int fnArity)
       jitFuncInt(nullptr), isJitCompiled(false), jitAttempted(false) {}
 
 size_t Chunk::addConstant(Value val) {
+    if (val.type == ValueType::INT || val.type == ValueType::FLOAT ||
+        val.type == ValueType::BOOL || val.type == ValueType::STRING) {
+        for (size_t i = 0; i < constants.size(); ++i) {
+            if (constants[i].type == val.type) {
+                if (val.type == ValueType::INT && constants[i].intVal == val.intVal) return i;
+                if (val.type == ValueType::FLOAT && constants[i].floatVal == val.floatVal) return i;
+                if (val.type == ValueType::BOOL && constants[i].boolVal == val.boolVal) return i;
+                if (val.type == ValueType::STRING && constants[i].strVal == val.strVal) return i;
+            }
+        }
+    }
     constants.push_back(std::move(val));
     cachedChunks.push_back(nullptr);
+    cachedBuiltins.push_back(0xFFFF);
     return constants.size() - 1;
 }
 

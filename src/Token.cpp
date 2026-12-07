@@ -41,13 +41,21 @@ std::string tokenTypeToString(TokenType type) {
         case TokenType::END: return "END";
         case TokenType::THEN: return "THEN";
         case TokenType::DO: return "DO";
+        case TokenType::MATCH: return "MATCH";
+        case TokenType::CASE: return "CASE";
         case TokenType::AND: return "AND";
         case TokenType::OR: return "OR";
         case TokenType::NOT: return "NOT";
         case TokenType::ASSIGN: return "ASSIGN";
+        case TokenType::PLUS_ASSIGN: return "PLUS_ASSIGN";
+        case TokenType::MINUS_ASSIGN: return "MINUS_ASSIGN";
+        case TokenType::STAR_ASSIGN: return "STAR_ASSIGN";
+        case TokenType::SLASH_ASSIGN: return "SLASH_ASSIGN";
+        case TokenType::PERCENT_ASSIGN: return "PERCENT_ASSIGN";
         case TokenType::PLUS: return "PLUS";
         case TokenType::MINUS: return "MINUS";
         case TokenType::STAR: return "STAR";
+        case TokenType::STAR_STAR: return "STAR_STAR";
         case TokenType::SLASH: return "SLASH";
         case TokenType::PERCENT: return "PERCENT";
         case TokenType::EQUAL_EQUAL: return "EQUAL_EQUAL";
@@ -60,8 +68,15 @@ std::string tokenTypeToString(TokenType type) {
         case TokenType::RPAREN: return "RPAREN";
         case TokenType::LBRACKET: return "LBRACKET";
         case TokenType::RBRACKET: return "RBRACKET";
+        case TokenType::LBRACE: return "LBRACE";
+        case TokenType::RBRACE: return "RBRACE";
         case TokenType::COMMA: return "COMMA";
         case TokenType::DOT: return "DOT";
+        case TokenType::DOT_DOT: return "DOT_DOT";
+        case TokenType::DOT_DOT_LT: return "DOT_DOT_LT";
+        case TokenType::COLON: return "COLON";
+        case TokenType::QUESTION: return "QUESTION";
+        case TokenType::ARROW: return "ARROW";
         default: return "UNKNOWN";
     }
 }

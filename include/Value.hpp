@@ -21,28 +21,92 @@ enum class ValueType {
 class Value {
 public:
     ValueType type;
-    bool boolVal;
-    int64_t intVal;
-    double floatVal;
+    union {
+        bool boolVal;
+        int64_t intVal;
+        double floatVal;
+    };
     std::string strVal;
     std::shared_ptr<std::vector<Value>> listVal;
     std::shared_ptr<std::unordered_map<std::string, Value>> objVal;
 
-    Value();
-    Value(bool b);
-    Value(int64_t i);
-    Value(int i);
-    Value(double f);
+    inline Value() : type(ValueType::NIL), intVal(0) {}
+    inline Value(bool b) : type(ValueType::BOOL), boolVal(b) {}
+    inline Value(int64_t i) : type(ValueType::INT), intVal(i) {}
+    inline Value(int i) : type(ValueType::INT), intVal(static_cast<int64_t>(i)) {}
+    inline Value(double f) : type(ValueType::FLOAT), floatVal(f) {}
     Value(std::string s);
     Value(const char* s);
     Value(ValueType t, std::string s);
     Value(std::vector<Value> list);
     Value(std::unordered_map<std::string, Value> obj);
 
-    Value(const Value& other);
-    Value(Value&& other) noexcept;
-    Value& operator=(const Value& other);
-    Value& operator=(Value&& other) noexcept;
+    inline Value(const Value& other) : type(other.type), intVal(other.intVal) {
+        if (type >= ValueType::STRING) {
+            if (type == ValueType::STRING || type == ValueType::FUNCTION) strVal = other.strVal;
+            else if (type == ValueType::LIST) listVal = other.listVal;
+            else if (type == ValueType::OBJECT) objVal = other.objVal;
+        }
+    }
+    inline Value(Value&& other) noexcept : type(other.type), intVal(other.intVal) {
+        if (type >= ValueType::STRING) {
+            if (type == ValueType::STRING || type == ValueType::FUNCTION) strVal = std::move(other.strVal);
+            else if (type == ValueType::LIST) listVal = std::move(other.listVal);
+            else if (type == ValueType::OBJECT) objVal = std::move(other.objVal);
+        }
+    }
+    inline Value& operator=(const Value& other) {
+        if (this == &other) return *this;
+        ValueType prevType = type;
+        type = other.type;
+        intVal = other.intVal;
+        if (prevType >= ValueType::STRING || type >= ValueType::STRING) {
+            if (type == ValueType::STRING || type == ValueType::FUNCTION) {
+                strVal = other.strVal;
+                if (prevType == ValueType::LIST) listVal.reset();
+                else if (prevType == ValueType::OBJECT) objVal.reset();
+            } else if (type == ValueType::LIST) {
+                listVal = other.listVal;
+                if (prevType == ValueType::STRING || prevType == ValueType::FUNCTION) strVal.clear();
+                else if (prevType == ValueType::OBJECT) objVal.reset();
+            } else if (type == ValueType::OBJECT) {
+                objVal = other.objVal;
+                if (prevType == ValueType::STRING || prevType == ValueType::FUNCTION) strVal.clear();
+                else if (prevType == ValueType::LIST) listVal.reset();
+            } else {
+                if (prevType == ValueType::STRING || prevType == ValueType::FUNCTION) strVal.clear();
+                else if (prevType == ValueType::LIST) listVal.reset();
+                else if (prevType == ValueType::OBJECT) objVal.reset();
+            }
+        }
+        return *this;
+    }
+    inline Value& operator=(Value&& other) noexcept {
+        if (this == &other) return *this;
+        ValueType prevType = type;
+        type = other.type;
+        intVal = other.intVal;
+        if (prevType >= ValueType::STRING || type >= ValueType::STRING) {
+            if (type == ValueType::STRING || type == ValueType::FUNCTION) {
+                strVal = std::move(other.strVal);
+                if (prevType == ValueType::LIST) listVal.reset();
+                else if (prevType == ValueType::OBJECT) objVal.reset();
+            } else if (type == ValueType::LIST) {
+                listVal = std::move(other.listVal);
+                if (prevType == ValueType::STRING || prevType == ValueType::FUNCTION) strVal.clear();
+                else if (prevType == ValueType::OBJECT) objVal.reset();
+            } else if (type == ValueType::OBJECT) {
+                objVal = std::move(other.objVal);
+                if (prevType == ValueType::STRING || prevType == ValueType::FUNCTION) strVal.clear();
+                else if (prevType == ValueType::LIST) listVal.reset();
+            } else {
+                if (prevType == ValueType::STRING || prevType == ValueType::FUNCTION) strVal.clear();
+                else if (prevType == ValueType::LIST) listVal.reset();
+                else if (prevType == ValueType::OBJECT) objVal.reset();
+            }
+        }
+        return *this;
+    }
 
     explicit operator int64_t() const { return asInt(); }
     explicit operator double() const { return asFloat(); }
@@ -64,16 +128,19 @@ public:
     bool isTruthy() const;
     double asFloat() const;
     int64_t asInt() const;
-    std::string toString() const;
+    std::string toString(int depth = 0) const;
     std::string getTypeName() const;
 
+    bool equals(const Value& other, int depth = 0) const;
     bool operator==(const Value& other) const;
     bool operator!=(const Value& other) const;
+    Value operator-() const;
     Value operator+(const Value& other) const;
     Value operator-(const Value& other) const;
     Value operator*(const Value& other) const;
     Value operator/(const Value& other) const;
     Value operator%(const Value& other) const;
+    Value power(const Value& other) const;
     bool operator<(const Value& other) const;
     bool operator>(const Value& other) const;
     bool operator<=(const Value& other) const;
@@ -81,6 +148,8 @@ public:
 
     Value getIndex(const Value& index) const;
     void setIndex(const Value& index, const Value& val);
+    Value slice(const Value& start, const Value& end, const Value& step) const;
+    bool contains(const Value& item) const;
     Value getProperty(const std::string& key) const;
     void setProperty(const std::string& key, const Value& val);
 };

@@ -142,12 +142,12 @@ void BytecodeCompiler::emitLoop(size_t loopStart, int line) {
     currentChunk_->emitShort(static_cast<uint16_t>(offset), line);
 }
 
-void BytecodeCompiler::compileBlock(BlockStmt* block) {
+void BytecodeCompiler::compileBlock(BlockStmt* block, bool isFunctionBody) {
     if (!block) return;
     for (size_t i = 0; i < block->statements.size(); ++i) {
         bool isLast = (i + 1 == block->statements.size());
         Stmt* stmt = block->statements[i].get();
-        if (isLast && currentChunk_ != mainChunk_.get()) {
+        if (isLast && isFunctionBody) {
             if (auto* exprStmt = dynamic_cast<ExprStmt*>(stmt)) {
                 compileExpr(exprStmt->expression.get());
                 continue;
@@ -188,9 +188,10 @@ void BytecodeCompiler::compileStmt(Stmt* stmt) {
     if (!stmt) return;
 
     if (auto* assign = dynamic_cast<AssignStmt*>(stmt)) {
-        bool isShared = (sharedGlobals_.find(assign->name) != sharedGlobals_.end());
+        int existingLocal = resolveLocal(assign->name);
+        bool isShared = (existingLocal < 0) && (sharedGlobals_.find(assign->name) != sharedGlobals_.end());
         if (scopeDepth_ > 0 && !isShared) {
-            int local = resolveLocal(assign->name);
+            int local = existingLocal;
             if (local < 0) {
                 addLocal(assign->name);
                 local = static_cast<int>(locals_.size() - 1);
@@ -267,6 +268,7 @@ void BytecodeCompiler::compileStmt(Stmt* stmt) {
         compileExpr(idxAssign->index.get());
         compileExpr(idxAssign->value.get());
         currentChunk_->emitOp(OpCode::OP_SET_INDEX, idxAssign->line);
+        currentChunk_->emitOp(OpCode::OP_POP, idxAssign->line);
         return;
     }
 
@@ -438,8 +440,15 @@ void BytecodeCompiler::compileStmt(Stmt* stmt) {
             addLocal(p);
         }
 
-        compileBlock(fnDecl->body.get());
+        compileBlock(fnDecl->body.get(), true);
 
+        bool endsWithExpr = false;
+        if (fnDecl->body && !fnDecl->body->statements.empty()) {
+            endsWithExpr = (dynamic_cast<ExprStmt*>(fnDecl->body->statements.back().get()) != nullptr);
+        }
+        if (!endsWithExpr) {
+            currentChunk_->emitOp(OpCode::OP_NIL, fnDecl->line);
+        }
         fnChunk->localsCount = std::max(maxLocals_, static_cast<int>(locals_.size()));
         currentChunk_->emitOp(OpCode::OP_RETURN, fnDecl->line);
 
@@ -467,6 +476,7 @@ void BytecodeCompiler::compileStmt(Stmt* stmt) {
         compileExpr(writeStmt->path.get());
         compileExpr(writeStmt->content.get());
         currentChunk_->emitOp(OpCode::OP_WRITE, writeStmt->line);
+        currentChunk_->emitOp(OpCode::OP_POP, writeStmt->line);
         return;
     }
 
@@ -490,6 +500,7 @@ void BytecodeCompiler::compileStmt(Stmt* stmt) {
             currentChunk_->emitOp(OpCode::OP_NIL, runStmt->line);
         }
         currentChunk_->emitOp(OpCode::OP_RUN, runStmt->line);
+        currentChunk_->emitOp(OpCode::OP_POP, runStmt->line);
         return;
     }
 
@@ -498,6 +509,221 @@ void BytecodeCompiler::compileStmt(Stmt* stmt) {
         compileExpr(setStmt->property.get());
         compileExpr(setStmt->value.get());
         currentChunk_->emitOp(OpCode::OP_SET_PROP, setStmt->line);
+        currentChunk_->emitOp(OpCode::OP_POP, setStmt->line);
+        return;
+    }
+
+    if (auto* forStmt = dynamic_cast<ForStmt*>(stmt)) {
+        int line = forStmt->line;
+        int varLocal = resolveLocal(forStmt->varName);
+        if (varLocal < 0 && scopeDepth_ > 0 && sharedGlobals_.find(forStmt->varName) == sharedGlobals_.end()) {
+            addLocal(forStmt->varName);
+            varLocal = static_cast<int>(locals_.size() - 1);
+        }
+        std::string endName = "__for_end_" + std::to_string(locals_.size());
+        std::string stepName = "__for_step_" + std::to_string(locals_.size());
+        addLocal(endName);
+        int endLocal = static_cast<int>(locals_.size() - 1);
+        addLocal(stepName);
+        int stepLocal = static_cast<int>(locals_.size() - 1);
+
+        compileExpr(forStmt->start.get());
+        if (varLocal >= 0) {
+            currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(varLocal), line);
+        } else {
+            size_t gIdx = currentChunk_->addConstant(Value(forStmt->varName));
+            currentChunk_->emitOp(OpCode::OP_STORE_GLOBAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(gIdx), line);
+        }
+
+        compileExpr(forStmt->end.get());
+        currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(endLocal), line);
+
+        compileExpr(forStmt->step.get());
+        currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(stepLocal), line);
+
+        size_t loopStart = currentChunk_->code.size();
+        // Condition: if step >= 0 then var <= end (or < end if !inclusive) else var >= end (or > end)
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(stepLocal), line);
+        currentChunk_->writeConstant(Value(static_cast<int64_t>(0)), line);
+        currentChunk_->emitOp(OpCode::OP_GREATER_EQUAL, line);
+        size_t negStepJump = emitJump(OpCode::OP_POP_JUMP_IF_FALSE, line);
+
+        if (varLocal >= 0) {
+            currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(varLocal), line);
+        } else {
+            size_t gIdx = currentChunk_->addConstant(Value(forStmt->varName));
+            currentChunk_->emitOp(OpCode::OP_GET_GLOBAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(gIdx), line);
+        }
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(endLocal), line);
+        currentChunk_->emitOp(forStmt->inclusive ? OpCode::OP_LESS_EQUAL : OpCode::OP_LESS, line);
+        size_t skipNegJump = emitJump(OpCode::OP_JUMP, line);
+
+        patchJump(negStepJump);
+        if (varLocal >= 0) {
+            currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(varLocal), line);
+        } else {
+            size_t gIdx = currentChunk_->addConstant(Value(forStmt->varName));
+            currentChunk_->emitOp(OpCode::OP_GET_GLOBAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(gIdx), line);
+        }
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(endLocal), line);
+        currentChunk_->emitOp(forStmt->inclusive ? OpCode::OP_GREATER_EQUAL : OpCode::OP_GREATER, line);
+
+        patchJump(skipNegJump);
+        size_t exitJump = emitJump(OpCode::OP_POP_JUMP_IF_FALSE, line);
+
+        loopStack_.push_back({});
+        compileBlock(forStmt->body.get(), false);
+
+        size_t continueTarget = currentChunk_->code.size();
+        for (size_t cJump : loopStack_.back().continueJumps) {
+            patchJump(cJump);
+        }
+        (void)continueTarget;
+
+        // Increment: var = var + step
+        if (varLocal >= 0) {
+            currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(varLocal), line);
+            currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(stepLocal), line);
+            currentChunk_->emitOp(OpCode::OP_ADD, line);
+            currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(varLocal), line);
+        } else {
+            size_t gIdx = currentChunk_->addConstant(Value(forStmt->varName));
+            currentChunk_->emitOp(OpCode::OP_GET_GLOBAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(gIdx), line);
+            currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(stepLocal), line);
+            currentChunk_->emitOp(OpCode::OP_ADD, line);
+            currentChunk_->emitOp(OpCode::OP_STORE_GLOBAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(gIdx), line);
+        }
+
+        emitLoop(loopStart, line);
+        patchJump(exitJump);
+        for (size_t bJump : loopStack_.back().breakJumps) {
+            patchJump(bJump);
+        }
+        loopStack_.pop_back();
+        return;
+    }
+
+    if (auto* forIn = dynamic_cast<ForInStmt*>(stmt)) {
+        int line = forIn->line;
+        int varLocal = resolveLocal(forIn->varName);
+        if (varLocal < 0 && scopeDepth_ > 0 && sharedGlobals_.find(forIn->varName) == sharedGlobals_.end()) {
+            addLocal(forIn->varName);
+            varLocal = static_cast<int>(locals_.size() - 1);
+        }
+        std::string iterName = "__iter_" + std::to_string(locals_.size());
+        std::string idxName = "__idx_" + std::to_string(locals_.size());
+        std::string lenName = "__len_" + std::to_string(locals_.size());
+        addLocal(iterName);
+        int iterLocal = static_cast<int>(locals_.size() - 1);
+        addLocal(idxName);
+        int idxLocal = static_cast<int>(locals_.size() - 1);
+        addLocal(lenName);
+        int lenLocal = static_cast<int>(locals_.size() - 1);
+
+        compileExpr(forIn->iterable.get());
+        currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(iterLocal), line);
+
+        currentChunk_->writeConstant(Value(static_cast<int64_t>(0)), line);
+        currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(idxLocal), line);
+
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(iterLocal), line);
+        size_t lenFnIdx = currentChunk_->addConstant(Value(std::string("len")));
+        currentChunk_->emitOp(OpCode::OP_CALL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(lenFnIdx), line);
+        currentChunk_->emit(1, line);
+        currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(lenLocal), line);
+
+        size_t loopStart = currentChunk_->code.size();
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(idxLocal), line);
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(lenLocal), line);
+        currentChunk_->emitOp(OpCode::OP_LESS, line);
+        size_t exitJump = emitJump(OpCode::OP_POP_JUMP_IF_FALSE, line);
+
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(iterLocal), line);
+        currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(idxLocal), line);
+        currentChunk_->emitOp(OpCode::OP_GET_INDEX, line);
+        if (varLocal >= 0) {
+            currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(varLocal), line);
+        } else {
+            size_t gIdx = currentChunk_->addConstant(Value(forIn->varName));
+            currentChunk_->emitOp(OpCode::OP_STORE_GLOBAL, line);
+            currentChunk_->emitShort(static_cast<uint16_t>(gIdx), line);
+        }
+
+        loopStack_.push_back({});
+        compileBlock(forIn->body.get(), false);
+
+        for (size_t cJump : loopStack_.back().continueJumps) {
+            patchJump(cJump);
+        }
+        currentChunk_->emitOp(OpCode::OP_INC_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(idxLocal), line);
+        emitLoop(loopStart, line);
+        patchJump(exitJump);
+        for (size_t bJump : loopStack_.back().breakJumps) {
+            patchJump(bJump);
+        }
+        loopStack_.pop_back();
+        return;
+    }
+
+    if (auto* matchStmt = dynamic_cast<MatchStmt*>(stmt)) {
+        int line = matchStmt->line;
+        std::string subjName = "__match_" + std::to_string(locals_.size());
+        addLocal(subjName);
+        int subjLocal = static_cast<int>(locals_.size() - 1);
+        compileExpr(matchStmt->subject.get());
+        currentChunk_->emitOp(OpCode::OP_STORE_LOCAL, line);
+        currentChunk_->emitShort(static_cast<uint16_t>(subjLocal), line);
+
+        std::vector<size_t> endJumps;
+        for (const auto& c : matchStmt->cases) {
+            std::vector<size_t> bodyJumps;
+            for (const auto& valExpr : c.first) {
+                currentChunk_->emitOp(OpCode::OP_GET_LOCAL, line);
+                currentChunk_->emitShort(static_cast<uint16_t>(subjLocal), line);
+                compileExpr(valExpr.get());
+                currentChunk_->emitOp(OpCode::OP_EQUAL, line);
+                size_t nextValJump = emitJump(OpCode::OP_POP_JUMP_IF_FALSE, line);
+                bodyJumps.push_back(emitJump(OpCode::OP_JUMP, line));
+                patchJump(nextValJump);
+            }
+            size_t skipCaseJump = emitJump(OpCode::OP_JUMP, line);
+            for (size_t bj : bodyJumps) patchJump(bj);
+            compileBlock(c.second.get(), false);
+            endJumps.push_back(emitJump(OpCode::OP_JUMP, line));
+            patchJump(skipCaseJump);
+        }
+        if (matchStmt->elseBranch) {
+            compileBlock(matchStmt->elseBranch.get(), false);
+        }
+        for (size_t ej : endJumps) patchJump(ej);
         return;
     }
 
@@ -667,8 +893,10 @@ void BytecodeCompiler::compileExpr(Expr* expr) {
             case TokenType::PLUS: currentChunk_->emitOp(OpCode::OP_ADD, bin->line, bin->column, 1); break;
             case TokenType::MINUS: currentChunk_->emitOp(OpCode::OP_SUB, bin->line, bin->column, 1); break;
             case TokenType::STAR: currentChunk_->emitOp(OpCode::OP_MUL, bin->line, bin->column, 1); break;
+            case TokenType::STAR_STAR: currentChunk_->emitOp(OpCode::OP_POW, bin->line, bin->column, 2); break;
             case TokenType::SLASH: currentChunk_->emitOp(OpCode::OP_DIV, bin->line, bin->column, 1); break;
             case TokenType::PERCENT: currentChunk_->emitOp(OpCode::OP_MOD, bin->line, bin->column, 1); break;
+            case TokenType::IN: currentChunk_->emitOp(OpCode::OP_IN, bin->line, bin->column, 2); break;
             case TokenType::EQUAL_EQUAL: currentChunk_->emitOp(OpCode::OP_EQUAL, bin->line, bin->column, 2); break;
             case TokenType::BANG_EQUAL: currentChunk_->emitOp(OpCode::OP_NOT_EQUAL, bin->line, bin->column, 2); break;
             case TokenType::LESS: currentChunk_->emitOp(OpCode::OP_LESS, bin->line, bin->column, 1); break;
@@ -731,6 +959,81 @@ void BytecodeCompiler::compileExpr(Expr* expr) {
 
     if (dynamic_cast<NewExpr*>(expr)) {
         currentChunk_->emitOp(OpCode::OP_NEW, expr->line);
+        return;
+    }
+
+    if (auto* mapLit = dynamic_cast<MapLiteralExpr*>(expr)) {
+        for (const auto& entry : mapLit->entries) {
+            compileExpr(entry.first.get());
+            compileExpr(entry.second.get());
+        }
+        currentChunk_->emitOp(OpCode::OP_BUILD_MAP, mapLit->line);
+        currentChunk_->emitShort(static_cast<uint16_t>(mapLit->entries.size()), mapLit->line);
+        return;
+    }
+
+    if (auto* sliceExpr = dynamic_cast<SliceExpr*>(expr)) {
+        compileExpr(sliceExpr->target.get());
+        if (sliceExpr->start) compileExpr(sliceExpr->start.get());
+        else currentChunk_->emitOp(OpCode::OP_NIL, sliceExpr->line);
+        if (sliceExpr->end) compileExpr(sliceExpr->end.get());
+        else currentChunk_->emitOp(OpCode::OP_NIL, sliceExpr->line);
+        if (sliceExpr->step) compileExpr(sliceExpr->step.get());
+        else currentChunk_->emitOp(OpCode::OP_NIL, sliceExpr->line);
+        currentChunk_->emitOp(OpCode::OP_SLICE, sliceExpr->line);
+        return;
+    }
+
+    if (auto* rangeExpr = dynamic_cast<RangeExpr*>(expr)) {
+        compileExpr(rangeExpr->start.get());
+        compileExpr(rangeExpr->end.get());
+        currentChunk_->emitOp(OpCode::OP_BUILD_RANGE, rangeExpr->line);
+        currentChunk_->emit(rangeExpr->inclusive ? 1 : 0, rangeExpr->line);
+        return;
+    }
+
+    if (auto* tern = dynamic_cast<TernaryExpr*>(expr)) {
+        compileExpr(tern->condition.get());
+        size_t elseJump = emitJump(OpCode::OP_POP_JUMP_IF_FALSE, tern->line);
+        compileExpr(tern->thenExpr.get());
+        size_t endJump = emitJump(OpCode::OP_JUMP, tern->line);
+        patchJump(elseJump);
+        compileExpr(tern->elseExpr.get());
+        patchJump(endJump);
+        return;
+    }
+
+    if (auto* fnExpr = dynamic_cast<FnExpr*>(expr)) {
+        auto fnChunk = std::make_shared<Chunk>(fnExpr->name, static_cast<int>(fnExpr->params.size()));
+        Chunk* prevChunk = currentChunk_;
+        auto prevLocals = locals_;
+        int prevDepth = scopeDepth_;
+        int prevMax = maxLocals_;
+        auto prevLoopStack = loopStack_;
+
+        currentChunk_ = fnChunk.get();
+        locals_.clear();
+        scopeDepth_ = 1;
+        maxLocals_ = 0;
+        loopStack_.clear();
+        for (const auto& p : fnExpr->params) addLocal(p);
+        compileBlock(fnExpr->body.get(), true);
+        bool endsWithExpr = false;
+        if (fnExpr->body && !fnExpr->body->statements.empty()) {
+            endsWithExpr = (dynamic_cast<ExprStmt*>(fnExpr->body->statements.back().get()) != nullptr);
+        }
+        if (!endsWithExpr) currentChunk_->emitOp(OpCode::OP_NIL, fnExpr->line);
+        fnChunk->localsCount = std::max(maxLocals_, static_cast<int>(locals_.size()));
+        currentChunk_->emitOp(OpCode::OP_RETURN, fnExpr->line);
+
+        functions_[fnExpr->name] = fnChunk;
+        currentChunk_ = prevChunk;
+        locals_ = prevLocals;
+        scopeDepth_ = prevDepth;
+        maxLocals_ = prevMax;
+        loopStack_ = prevLoopStack;
+
+        currentChunk_->writeConstant(Value(ValueType::FUNCTION, fnExpr->name), fnExpr->line);
         return;
     }
 }
