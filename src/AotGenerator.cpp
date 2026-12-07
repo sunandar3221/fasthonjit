@@ -1107,7 +1107,7 @@ void AotGenerator::generateStmt(Stmt* stmt, std::ostringstream& ss) {
         emitIndent(ss);
         ss << "Value " << iterVar << " = Value(" << generateExpr(forIn->iterable.get()) << ");\n";
         emitIndent(ss);
-        ss << "int64_t " << lenVar << " = StandardLibrary::len(" << iterVar << ").asInt();\n";
+        ss << "int64_t " << lenVar << " = (" << iterVar << ".isList() && " << iterVar << ".listVal ? static_cast<int64_t>(" << iterVar << ".listVal->size()) : (" << iterVar << ".isString() ? static_cast<int64_t>(" << iterVar << ".strVal.size()) : 0));\n";
         emitIndent(ss);
         ss << "for (int64_t " << idxVar << " = 0; " << idxVar << " < " << lenVar << "; ++" << idxVar << ") {\n";
         indentLevel_++;
