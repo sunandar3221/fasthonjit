@@ -5,6 +5,7 @@
 #include <fstream>
 #include <cstdlib>
 #include <algorithm>
+#include <iomanip>
 
 AotGenerator::AotGenerator() : indentLevel_(0), loopCounter_(0) {}
 
@@ -39,6 +40,23 @@ void AotGenerator::collectVariables(ASTNode* node, std::unordered_set<std::strin
         collectVariables(loopExpr->body.get(), vars);
     } else if (auto* retStmt = dynamic_cast<ReturnStmt*>(node)) {
         if (retStmt->value) collectVariables(retStmt->value.get(), vars);
+    } else if (auto* forStmt = dynamic_cast<ForStmt*>(node)) {
+        vars.insert(forStmt->varName);
+        collectVariables(forStmt->start.get(), vars);
+        collectVariables(forStmt->end.get(), vars);
+        collectVariables(forStmt->step.get(), vars);
+        collectVariables(forStmt->body.get(), vars);
+    } else if (auto* forIn = dynamic_cast<ForInStmt*>(node)) {
+        vars.insert(forIn->varName);
+        collectVariables(forIn->iterable.get(), vars);
+        collectVariables(forIn->body.get(), vars);
+    } else if (auto* matchStmt = dynamic_cast<MatchStmt*>(node)) {
+        collectVariables(matchStmt->subject.get(), vars);
+        for (const auto& c : matchStmt->cases) {
+            for (const auto& ve : c.first) collectVariables(ve.get(), vars);
+            collectVariables(c.second.get(), vars);
+        }
+        collectVariables(matchStmt->elseBranch.get(), vars);
     }
 }
 
@@ -168,6 +186,10 @@ std::string AotGenerator::generateExpr(Expr* expr) {
                 return "(" + generateExpr(bin->left.get()) + " / " + generateExpr(bin->right.get()) + ")";
             case TokenType::PERCENT:
                 return "(" + generateExpr(bin->left.get()) + " % " + generateExpr(bin->right.get()) + ")";
+            case TokenType::STAR_STAR:
+                return "(Value(" + generateExpr(bin->left.get()) + ").power(Value(" + generateExpr(bin->right.get()) + ")))";
+            case TokenType::IN:
+                return "(Value(" + generateExpr(bin->right.get()) + ").contains(Value(" + generateExpr(bin->left.get()) + ")))";
             case TokenType::EQUAL_EQUAL:
                 return "(" + generateExpr(bin->left.get()) + " == " + generateExpr(bin->right.get()) + ")";
             case TokenType::BANG_EQUAL:
@@ -808,6 +830,35 @@ std::string AotGenerator::generateExpr(Expr* expr) {
         return s;
     }
 
+    if (auto* mapLit = dynamic_cast<MapLiteralExpr*>(expr)) {
+        std::string s = "([&]() -> Value {\n    std::unordered_map<std::string, Value> _m;\n";
+        for (const auto& entry : mapLit->entries) {
+            s += "    _m[(Value(" + generateExpr(entry.first.get()) + ")).toString()] = Value(" + generateExpr(entry.second.get()) + ");\n";
+        }
+        s += "    return Value(std::move(_m));\n})()";
+        return s;
+    }
+
+    if (auto* sliceExpr = dynamic_cast<SliceExpr*>(expr)) {
+        std::string st = sliceExpr->start ? ("Value(" + generateExpr(sliceExpr->start.get()) + ")") : "Value()";
+        std::string en = sliceExpr->end ? ("Value(" + generateExpr(sliceExpr->end.get()) + ")") : "Value()";
+        std::string sp = sliceExpr->step ? ("Value(" + generateExpr(sliceExpr->step.get()) + ")") : "Value()";
+        return "(Value(" + generateExpr(sliceExpr->target.get()) + ").slice(" + st + ", " + en + ", " + sp + "))";
+    }
+
+    if (auto* rangeExpr = dynamic_cast<RangeExpr*>(expr)) {
+        std::string s = "([&]() -> Value {\n    int64_t _rs = Value(" + generateExpr(rangeExpr->start.get()) + ").asInt();\n";
+        s += "    int64_t _re = Value(" + generateExpr(rangeExpr->end.get()) + ").asInt();\n";
+        s += "    std::vector<Value> _rv;\n";
+        s += std::string("    for (int64_t _ri = _rs; _ri ") + (rangeExpr->inclusive ? "<=" : "<") + " _re; ++_ri) _rv.emplace_back(_ri);\n";
+        s += "    return Value(std::move(_rv));\n})()";
+        return s;
+    }
+
+    if (auto* tern = dynamic_cast<TernaryExpr*>(expr)) {
+        return "(Value(" + generateExpr(tern->condition.get()) + ").isTruthy() ? Value(" + generateExpr(tern->thenExpr.get()) + ") : Value(" + generateExpr(tern->elseExpr.get()) + "))";
+    }
+
     return "Value()";
 }
 
@@ -1385,6 +1436,68 @@ public:
         return 0;
     }
 
+    Value operator-() const {
+        if (type == ValueType::INT) return Value(-intVal);
+        if (type == ValueType::FLOAT) return Value(-floatVal);
+        return Value(int64_t(0));
+    }
+    Value power(const Value& other) const {
+        if (type == ValueType::INT && other.type == ValueType::INT && other.intVal >= 0) {
+            int64_t base = intVal, exp = other.intVal, res = 1;
+            while (exp > 0) {
+                if (exp & 1) res *= base;
+                exp >>= 1;
+                if (exp > 0) base *= base;
+            }
+            return Value(res);
+        }
+        return Value(std::pow(asFloat(), other.asFloat()));
+    }
+    Value slice(const Value& startVal, const Value& endVal, const Value& stepVal) const {
+        int64_t step = stepVal.isNil() ? 1 : stepVal.asInt();
+        if (step == 0) return Value();
+        if (isList()) {
+            if (!listVal) return Value::makeList();
+            int64_t n = static_cast<int64_t>(listVal->size());
+            int64_t start = startVal.isNil() ? (step > 0 ? 0 : n - 1) : startVal.asInt();
+            int64_t end = endVal.isNil() ? (step > 0 ? n : -n - 1) : endVal.asInt();
+            if (start < 0) start += n;
+            if (end < 0) end += n;
+            if (step > 0) { if (start < 0) start = 0; if (end > n) end = n; }
+            else { if (start >= n) start = n - 1; if (end < -1) end = -1; }
+            std::vector<Value> res;
+            if (step > 0) { for (int64_t i = start; i < end; i += step) res.push_back((*listVal)[static_cast<size_t>(i)]); }
+            else { for (int64_t i = start; i > end; i += step) res.push_back((*listVal)[static_cast<size_t>(i)]); }
+            return Value(std::move(res));
+        }
+        if (isString()) {
+            int64_t n = static_cast<int64_t>(strVal.size());
+            int64_t start = startVal.isNil() ? (step > 0 ? 0 : n - 1) : startVal.asInt();
+            int64_t end = endVal.isNil() ? (step > 0 ? n : -n - 1) : endVal.asInt();
+            if (start < 0) start += n;
+            if (end < 0) end += n;
+            if (step > 0) { if (start < 0) start = 0; if (end > n) end = n; }
+            else { if (start >= n) start = n - 1; if (end < -1) end = -1; }
+            std::string res;
+            if (step > 0) { for (int64_t i = start; i < end; i += step) res.push_back(strVal[static_cast<size_t>(i)]); }
+            else { for (int64_t i = start; i > end; i += step) res.push_back(strVal[static_cast<size_t>(i)]); }
+            return Value(std::move(res));
+        }
+        return Value();
+    }
+    bool contains(const Value& item) const {
+        if (isList()) {
+            if (!listVal) return false;
+            for (const auto& el : *listVal) { if (el == item) return true; }
+            return false;
+        }
+        if (isObject()) {
+            if (!objVal) return false;
+            return objVal->find(item.toString()) != objVal->end();
+        }
+        if (isString()) return strVal.find(item.toString()) != std::string::npos;
+        return false;
+    }
     std::string toString() const {
         switch (type) {
             case ValueType::NIL: return "nil";
@@ -2388,18 +2501,81 @@ public:
         return Value(dump(dump, val));
     }
     static Value jsonLoads(const std::string& s) {
-        // Simple AOT fallback json parse
-        std::string trimmed = s;
-        while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) trimmed.erase(trimmed.begin());
-        while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) trimmed.pop_back();
-        if (trimmed == "null") return Value();
-        if (trimmed == "true") return Value(true);
-        if (trimmed == "false") return Value(false);
-        if (!trimmed.empty() && trimmed.front() == '"' && trimmed.back() == '"') return Value(trimmed.substr(1, trimmed.size() - 2));
-        try {
-            if (trimmed.find('.') != std::string::npos) return Value(std::stod(trimmed));
-            return Value(static_cast<int64_t>(std::stoll(trimmed)));
-        } catch (...) { return Value(trimmed); }
+        size_t pos = 0;
+        auto skipWs = [&]() { while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos; };
+        auto parseStr = [&]() -> std::string {
+            ++pos; // skip '"'
+            std::string out;
+            while (pos < s.size() && s[pos] != '"') {
+                if (s[pos] == '\\' && pos + 1 < s.size()) {
+                    ++pos;
+                    char e = s[pos++];
+                    if (e == 'n') out += '\n';
+                    else if (e == 't') out += '\t';
+                    else if (e == 'r') out += '\r';
+                    else out += e;
+                } else {
+                    out += s[pos++];
+                }
+            }
+            if (pos < s.size()) ++pos;
+            return out;
+        };
+        auto parseVal = [&](auto& self) -> Value {
+            skipWs();
+            if (pos >= s.size()) return Value();
+            char c = s[pos];
+            if (c == '"') return Value(parseStr());
+            if (c == '{') {
+                ++pos;
+                std::unordered_map<std::string, Value> obj;
+                skipWs();
+                if (pos < s.size() && s[pos] == '}') { ++pos; return Value(std::move(obj)); }
+                while (pos < s.size()) {
+                    skipWs();
+                    if (s[pos] != '"') break;
+                    std::string k = parseStr();
+                    skipWs();
+                    if (pos < s.size() && s[pos] == ':') ++pos;
+                    obj[k] = self(self);
+                    skipWs();
+                    if (pos < s.size() && s[pos] == ',') { ++pos; continue; }
+                    if (pos < s.size() && s[pos] == '}') { ++pos; break; }
+                    break;
+                }
+                return Value(std::move(obj));
+            }
+            if (c == '[') {
+                ++pos;
+                std::vector<Value> arr;
+                skipWs();
+                if (pos < s.size() && s[pos] == ']') { ++pos; return Value(std::move(arr)); }
+                while (pos < s.size()) {
+                    arr.push_back(self(self));
+                    skipWs();
+                    if (pos < s.size() && s[pos] == ',') { ++pos; continue; }
+                    if (pos < s.size() && s[pos] == ']') { ++pos; break; }
+                    break;
+                }
+                return Value(std::move(arr));
+            }
+            if (s.compare(pos, 4, "true") == 0) { pos += 4; return Value(true); }
+            if (s.compare(pos, 5, "false") == 0) { pos += 5; return Value(false); }
+            if (s.compare(pos, 4, "null") == 0) { pos += 4; return Value(); }
+            size_t start = pos;
+            bool isF = false;
+            if (s[pos] == '-') ++pos;
+            while (pos < s.size() && (std::isdigit(static_cast<unsigned char>(s[pos])) || s[pos] == '.' || s[pos] == 'e' || s[pos] == 'E' || s[pos] == '+' || s[pos] == '-')) {
+                if (s[pos] == '.' || s[pos] == 'e' || s[pos] == 'E') isF = true;
+                ++pos;
+            }
+            std::string num = s.substr(start, pos - start);
+            try {
+                if (isF) return Value(std::stod(num));
+                return Value(static_cast<int64_t>(std::stoll(num)));
+            } catch (...) { return Value(); }
+        };
+        return parseVal(parseVal);
     }
 
     static Value httpGet(const std::string& url) {
