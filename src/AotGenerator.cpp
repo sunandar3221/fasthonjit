@@ -183,7 +183,7 @@ std::string AotGenerator::generateExpr(Expr* expr) {
             case TokenType::STAR:
                 return "(" + generateExpr(bin->left.get()) + " * " + generateExpr(bin->right.get()) + ")";
             case TokenType::SLASH:
-                return "(" + generateExpr(bin->left.get()) + " / " + generateExpr(bin->right.get()) + ")";
+                return "(Value(" + generateExpr(bin->left.get()) + ") / Value(" + generateExpr(bin->right.get()) + "))";
             case TokenType::PERCENT:
                 return "(" + generateExpr(bin->left.get()) + " % " + generateExpr(bin->right.get()) + ")";
             case TokenType::STAR_STAR:
